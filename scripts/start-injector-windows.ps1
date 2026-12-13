@@ -29,7 +29,7 @@ function Write-LauncherLog([string]$message) {
 try {
   Write-LauncherLog "Starting Windows development launcher"
 
-  $projectNode = Join-Path $projectRoot "build\node-runtimes\node-v22.23.1-win-x64\node.exe"
+  $projectNode = Join-Path $projectRoot "build\node-runtimes\node-v26.15.0-win-x64\node.exe"
   if (Test-Path -LiteralPath $projectNode) {
     $nodeExecutable = $projectNode
   } else {

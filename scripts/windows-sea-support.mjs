@@ -1,5 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 
+// Node 26 --build-sea 的 InjectIntoPE 不会剥离原 Authenticode，
+// 需在注入前清除 PE 证书表与末尾签名，避免重建 .rsrc 后证书表偏移错位。
 export async function stripWindowsAuthenticode(filePath) {
   let image = await readFile(filePath);
   if (image.length < 512 || image.toString('ascii', 0, 2) !== 'MZ') {
@@ -45,18 +47,18 @@ export async function stripWindowsAuthenticode(filePath) {
   await writeFile(filePath, image);
 }
 
-export function assertSuccessfulPostject(result) {
-  if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(`postject exited with code ${result.status}.`);
-  const output = stripAnsi(`${result.stdout ?? ''}\n${result.stderr ?? ''}`);
-  if (/Relocation corrupted|(?:^|\n)\s*(?:error|fatal):/i.test(output)) {
-    throw new Error('postject reported a corrupted Windows PE relocation or another fatal error.');
+// 将 Windows SEA 可执行文件子系统由 CUI(3) 改为 GUI(2)，避免启动时闪现控制台黑窗。
+export async function patchWindowsGuiSubsystem(filePath) {
+  const image = Buffer.from(await readFile(filePath));
+  const peOffset = image.readUInt32LE(0x3c);
+  if (image.toString('ascii', peOffset, peOffset + 4) !== 'PE\0\0') {
+    throw new Error('生成的 Windows 文件不是有效 PE 可执行文件');
   }
-  if (!/Injection done!/i.test(output)) {
-    throw new Error('postject did not confirm that the SEA blob was injected.');
+  const optionalHeaderOffset = peOffset + 24;
+  const magic = image.readUInt16LE(optionalHeaderOffset);
+  if (magic !== 0x10b && magic !== 0x20b) {
+    throw new Error(`不支持的 PE Optional Header: 0x${magic.toString(16)}`);
   }
-}
-
-function stripAnsi(value) {
-  return value.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '');
+  image.writeUInt16LE(2, optionalHeaderOffset + 68);
+  await writeFile(filePath, image);
 }
