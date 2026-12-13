@@ -32,8 +32,8 @@ function priceTier(ordinaryInput, cachedInput, output) {
   return Object.freeze({ ordinaryInput, cachedInput, output });
 }
 
-function modelEntry(provider, short, long = null) {
-  return Object.freeze({ provider, short, long });
+function modelEntry(provider, short, long = null, quotaMultiplier = 1) {
+  return Object.freeze({ provider, short, long, quotaMultiplier });
 }
 
 /**
@@ -42,13 +42,14 @@ function modelEntry(provider, short, long = null) {
  * - Anthropic Claude API: https://docs.anthropic.com/en/docs/about-claude/pricing
  * - Google Cloud Vertex AI MaaS (GPT-OSS 120B): https://cloud.google.com/vertex-ai/generative-ai/pricing
  *
- * Pricing notes (as of 2026-12-02):
- * - Gemini 4 Carbon & Argon: standard rate $4.00 input / $0.20 cache read / $20.00 output (effective 2026-12-01 after Nov 30 intro ended)
+ * Pricing notes (as of 2026-12-10):
+ * - Gemini 4 Carbon: standard API rate $4.00 input / $0.20 cache read / $20.00 output, billed at 3x quota multiplier in Antigravity ($12.00 / $0.60 / $60.00 effective)
+ * - Gemini 4 Argon: standard rate $4.00 input / $0.20 cache read / $20.00 output (effective 2026-12-01 after Nov 30 intro ended)
  * - Gemini 3.8 Flash & 3.7 Flash: introductory $0.75 input / $0.075 cache read / $3.75 output (through 2026-12-31; doubles Jan 1, 2027)
  */
 export const MODEL_PRICES = Object.freeze({
   'gemini-4-neon': modelEntry('google', priceTier(3.0, 0.15, 15.0)),
-  'gemini-4-carbon': modelEntry('google', priceTier(4.0, 0.2, 20.0)),
+  'gemini-4-carbon': modelEntry('google', priceTier(4.0, 0.2, 20.0), null, 3),
   'gemini-4-argon': modelEntry('google', priceTier(4.0, 0.2, 20.0)),
   'gemini-4-hydrogen': modelEntry('google', priceTier(1.5, 0.075, 7.5)),
   'gemini-3.8-flash': modelEntry('google', priceTier(0.75, 0.075, 3.75)),
@@ -226,7 +227,18 @@ export class TokenPricingManager {
       hasTieredContext &&
       (explicitTier === 'long' || (explicitTier !== 'short' && inputTokens > LONG_CONTEXT_THRESHOLD));
     const contextTier = hasTieredContext ? (isLong ? 'long' : 'short') : 'standard';
-    const rates = isLong ? entry.long : entry.short;
+    const baseRates = isLong ? entry.long : entry.short;
+    const quotaMultiplier = positiveNumber(entry.quotaMultiplier) || 1;
+    // Antigravity 按平台配额倍率折算单价，使对话金额与配额扣除保持 1:1 对齐
+    const scaleRate = (value) => Number((value * quotaMultiplier).toPrecision(12));
+    const rates =
+      quotaMultiplier === 1
+        ? baseRates
+        : {
+            ordinaryInput: scaleRate(baseRates.ordinaryInput),
+            cachedInput: scaleRate(baseRates.cachedInput),
+            output: scaleRate(baseRates.output),
+          };
 
     const components = {
       ordinaryInput: (uncachedInputTokens / MILLION) * rates.ordinaryInput,
@@ -246,6 +258,8 @@ export class TokenPricingManager {
       hasTieredContext,
       contextTier,
       contextTiers: [contextTier],
+      quotaMultiplier,
+      quotaMultipliers: [quotaMultiplier],
       rates: { ...rates },
       tokenUsage: {
         inputTokens: uncachedInputTokens + cachedInputTokens,
@@ -414,6 +428,13 @@ export function accumulateTokenCost(current, next) {
 
   const providers = [...new Set([...(current.providers || [current.provider]), ...(next.providers || [next.provider])].filter(Boolean))];
   const contextTiers = [...new Set([...(current.contextTiers || []), ...(next.contextTiers || [next.contextTier])].filter(Boolean))];
+  const quotaMultipliers = [
+    ...new Set(
+      [...(current.quotaMultipliers || [current.quotaMultiplier]), ...(next.quotaMultipliers || [next.quotaMultiplier])]
+        .map((v) => positiveNumber(v))
+        .filter((v) => v > 0)
+    ),
+  ];
 
   return {
     ...current,
@@ -421,6 +442,8 @@ export function accumulateTokenCost(current, next) {
     provider: providers.length === 1 ? providers[0] : 'multiple',
     providers,
     hasTieredContext: Boolean(current.hasTieredContext || next.hasTieredContext),
+    quotaMultiplier: quotaMultipliers.length === 1 ? quotaMultipliers[0] : Math.max(1, ...quotaMultipliers),
+    quotaMultipliers,
     total: current.total + next.total,
     components: {
       ordinaryInput: positiveNumber(current.components?.ordinaryInput) + positiveNumber(next.components?.ordinaryInput),
@@ -451,6 +474,7 @@ function cloneCost(cost) {
     components: { ...cost.components },
     tokenUsage: { ...cost.tokenUsage },
     contextTiers: [...(cost.contextTiers || [])],
+    quotaMultipliers: [...(cost.quotaMultipliers || (cost.quotaMultiplier ? [cost.quotaMultiplier] : []))],
   };
 }
 

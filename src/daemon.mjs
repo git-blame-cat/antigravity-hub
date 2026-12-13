@@ -1264,7 +1264,7 @@ export async function runDaemon({
             });
           }
           armPostSwitchAuthGuard({
-            mode: 'interactive',
+            mode: 'manual',
             targetAccountId: switchedResult?.id || msg?.id,
             targetEmail: switchedResult?.email || '',
             prevLsAuthLines: switchedResult?.prevLsAuthLines || [],
@@ -1766,6 +1766,17 @@ export async function runDaemon({
 
     const unauthSample = samples.find((p) => p.ob || p.ua);
     if (!unauthSample) return;
+
+    // 手动点选切号停在登录页属于用户主动重登/验证，绝不自动切回其他账号打断登录
+    if (guard.mode === 'manual') {
+      log(
+        `[auth-guard] target=${guard.targetEmail || guard.targetAccountId || 'unknown'} mode=manual landed on login screen; keeping page for manual sign-in`
+      );
+      if (postSwitchAuthGuard === guard) {
+        postSwitchAuthGuard = null;
+      }
+      return;
+    }
 
     if (!guard.unauthObservedAt) {
       guard.unauthObservedAt = now;

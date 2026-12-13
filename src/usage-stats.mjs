@@ -35,6 +35,37 @@ function minEstDeltaForWindow(win) {
   return win === 'weekly' ? MIN_EST_DELTA_FRAC_WEEKLY : MIN_EST_DELTA_FRAC_5H;
 }
 
+function computeEffectiveCycleEst(cycle, win) {
+  if (!cycle) return null;
+  const minDeltaFrac = minEstDeltaForWindow(win);
+  if (!cycle.incomplete) {
+    const deltaFrac = Math.max(0, (Number(cycle.startFrac) || 0) - (Number(cycle.minFrac) || 0));
+    const usedUsd = Number(cycle.usedUsd) || 0;
+    const usedTokens = Number(cycle.usedTokens) || 0;
+    if (deltaFrac < minDeltaFrac || usedUsd <= 0 || usedTokens <= 0) return null;
+    return {
+      usd: usedUsd / deltaFrac,
+      tokens: Math.round(usedTokens / deltaFrac),
+      deltaFrac,
+      partial: false,
+      badDeltaFrac: 0,
+    };
+  }
+  const cleanDeltaFrac = Number(cycle.cleanDeltaFrac) || 0;
+  const cleanUsd = Number(cycle.cleanUsd) || 0;
+  const cleanTokens = Number(cycle.cleanTokens) || 0;
+  if (!cycle.partialEst || cleanDeltaFrac < minDeltaFrac || cleanUsd <= 0 || cleanTokens <= 0) {
+    return null;
+  }
+  return {
+    usd: cleanUsd / cleanDeltaFrac,
+    tokens: Math.round(cleanTokens / cleanDeltaFrac),
+    deltaFrac: cleanDeltaFrac,
+    partial: true,
+    badDeltaFrac: Number(cycle.badDeltaFrac) || 0,
+  };
+}
+
 function windowDurationMs(win) {
   return win === 'weekly' ? 7 * 24 * 3600 * 1000 : 5 * 3600 * 1000;
 }
@@ -556,14 +587,19 @@ export function projectAccountCycles({
       const startBound = Math.min(firstTs, Math.max(prevEndBound, observedStartTs - FLUSH_GRACE_MS));
       const displayStartTs = Math.min(firstTs, Math.max(prevEndBound, observedStartTs));
 
-      // Walk events to find minFrac and firstDepletedTs
+      // Walk events to find minFrac and depletedEndTs (keep advancing as long as remaining frac continues dropping)
       let minFrac = startFrac;
-      let firstDepletedTs = 0;
+      let depletedEndTs = 0;
       for (let j = 0; j < evs.length; j++) {
         const f = Number(evs[j].frac);
-        if (f < minFrac) minFrac = f;
-        if (!firstDepletedTs && f < DEPLETED_THRESHOLD) {
-          firstDepletedTs = Number(evs[j].ts) || 0;
+        const eTs = Number(evs[j].ts) || 0;
+        if (f < minFrac - 1e-6) {
+          minFrac = f;
+          if (f < DEPLETED_THRESHOLD && eTs > depletedEndTs) {
+            depletedEndTs = eTs;
+          }
+        } else if (!depletedEndTs && f < DEPLETED_THRESHOLD) {
+          depletedEndTs = eTs;
         }
       }
 
@@ -571,8 +607,8 @@ export function projectAccountCycles({
       const nextBoundaryTs =
         nextClusterFirstTs > 0 ? nextClusterFirstTs : supersededByWaiting ? waitingFirstTs : 0;
       let endBound =
-        firstDepletedTs > 0
-          ? firstDepletedTs + FLUSH_GRACE_MS
+        depletedEndTs > 0
+          ? Math.min(depletedEndTs + FLUSH_GRACE_MS, c.resetTs)
           : Math.min((lastTs || nowMs) + FLUSH_GRACE_MS, c.resetTs);
       if (nextBoundaryTs > 0 && endBound > nextBoundaryTs) {
         endBound = Math.max(lastTs, nextBoundaryTs);
@@ -582,8 +618,8 @@ export function projectAccountCycles({
       const totals = sumRecordsInRange(poolRecs, startBound, endBound);
       const deltaFrac = Math.max(0, startFrac - minFrac);
 
-      // Pure timeline completeness check (cumulative untracked drop + scale-invariant ping/bypass guard)
-      let incomplete = false;
+      // Pure timeline completeness check: isolate abnormal drops (missing/cross-device usage)
+      // into badDeltaFrac while keeping clean segments so partial estimation stays accurate.
       const zeroThresh = win === 'weekly' ? ZERO_LOCAL_DROP_THRESH_WEEKLY : ZERO_LOCAL_DROP_THRESH_5H;
       const bypassThresh = win === 'weekly' ? BYPASS_DROP_THRESH_WEEKLY : BYPASS_DROP_THRESH_5H;
       const baselineKey = `${poolKey}::${win}::${effPlan}`;
@@ -592,7 +628,11 @@ export function projectAccountCycles({
       let anchorFrac = startFrac;
       let consumedTokens = 0;
       let consumedUsd = 0;
-      const frontierEndTs = firstDepletedTs || Number(lastEvt.ts) || nowMs;
+      let cleanDeltaFrac = 0;
+      let cleanTokens = 0;
+      let cleanUsd = 0;
+      let badDeltaFrac = 0;
+      const frontierEndTs = depletedEndTs || Number(lastEvt.ts) || nowMs;
 
       for (let j = 0; j < evs.length; j++) {
         const e = evs[j];
@@ -620,27 +660,31 @@ export function projectAccountCycles({
         const settled = eTs < (Number(lastEvt.ts) || 0) || nowMs - eTs >= FLUSH_GRACE_MS;
 
         if (segTokens > 0) {
-          if (drop > bypassThresh && settled) {
-            const tooFewTokens = segTokens < MIN_BYPASS_LOCAL_TOKENS;
-            const tooCheapVsBaseline =
-              baselineFullUsd > 0 && segUsd / drop < baselineFullUsd * MIN_BYPASS_RATE_RATIO;
-            if (tooFewTokens || tooCheapVsBaseline) {
-              incomplete = true;
-              break;
-            }
+          const isBadBypass = Boolean(
+            drop > bypassThresh &&
+              settled &&
+              (segTokens < MIN_BYPASS_LOCAL_TOKENS ||
+                (baselineFullUsd > 0 && segUsd / drop < baselineFullUsd * MIN_BYPASS_RATE_RATIO))
+          );
+          if (isBadBypass) {
+            badDeltaFrac += drop;
+          } else {
+            cleanDeltaFrac += drop;
+            cleanTokens += segTokens;
+            cleanUsd += segUsd;
           }
           consumedTokens = usedGrace ? cumWithGrace.tokens : cumStrict.tokens;
           consumedUsd = usedGrace ? cumWithGrace.usd : cumStrict.usd;
           anchorFrac = f;
-        } else {
-          // Do NOT advance anchorFrac on zero local tokens so slow multi-poll drips accumulate
-          if (drop > zeroThresh && settled) {
-            incomplete = true;
-            break;
-          }
+        } else if (drop > zeroThresh && settled) {
+          // Do NOT advance anchorFrac on small zero-token poll gaps so drips accumulate,
+          // but once a large unrecorded drop settles, isolate it into badDeltaFrac.
+          badDeltaFrac += drop;
+          anchorFrac = f;
         }
       }
 
+      const incomplete = badDeltaFrac > 0;
       const id = `v2:${poolKey}:${win}:${Math.round(c.resetTs / 600_000)}`;
       const isActual = Boolean(
         startedFromFull &&
@@ -649,8 +693,27 @@ export function projectAccountCycles({
           totals.tokens > 0 &&
           totals.usd > 0
       );
-      const fullUsd = isActual ? totals.usd : deltaFrac > 0 ? totals.usd / deltaFrac : 0;
-      const fullTokens = isActual ? totals.tokens : deltaFrac > 0 ? Math.round(totals.tokens / deltaFrac) : 0;
+      const hasCleanPartialEst = Boolean(
+        !isActual &&
+          incomplete &&
+          cleanDeltaFrac >= minEstDeltaForWindow(win) &&
+          cleanTokens > 0 &&
+          cleanUsd > 0
+      );
+      const fullUsd = isActual
+        ? totals.usd
+        : hasCleanPartialEst
+          ? cleanUsd / cleanDeltaFrac
+          : deltaFrac > 0
+            ? totals.usd / deltaFrac
+            : 0;
+      const fullTokens = isActual
+        ? totals.tokens
+        : hasCleanPartialEst
+          ? Math.round(cleanTokens / cleanDeltaFrac)
+          : deltaFrac > 0
+            ? Math.round(totals.tokens / deltaFrac)
+            : 0;
 
       if (!incomplete && (isActual || deltaFrac >= minEstDeltaForWindow(win)) && fullUsd > 0) {
         recordBaseline(poolKey, win, effPlan, fullUsd);
@@ -670,7 +733,7 @@ export function projectAccountCycles({
         firstSeenAt: displayStartTs || nowMs,
         lastSeenAt: lastTs || nowMs,
         startTs: displayStartTs || nowMs,
-        endTs: firstDepletedTs || lastTs || nowMs,
+        endTs: depletedEndTs || lastTs || nowMs,
         startFrac,
         lastFrac: Number(lastEvt.frac),
         minFrac,
@@ -678,9 +741,18 @@ export function projectAccountCycles({
         deltaFrac,
         startedFromFull,
         completedFull: isActual,
-        completedAt: isActual ? firstDepletedTs || Number(lastEvt.ts) || nowMs : 0,
+        completedAt: isActual ? depletedEndTs || Number(lastEvt.ts) || nowMs : 0,
         mode: isActual ? 'actual' : 'est',
         incomplete,
+        ...(hasCleanPartialEst
+          ? {
+              partialEst: true,
+              cleanDeltaFrac,
+              badDeltaFrac,
+              cleanTokens,
+              cleanUsd,
+            }
+          : {}),
         usedUsd: totals.usd,
         fullUsd: Number.isFinite(fullUsd) ? fullUsd : 0,
         usedTokens: totals.tokens,
@@ -705,12 +777,17 @@ export function projectAccountCycles({
       if (
         !deletedSet.has(id) &&
         !hasLegacySameReset &&
-        (isActual || (!isUnexpired && !incomplete && deltaFrac >= minEstDeltaForWindow(win) && totals.tokens > 0 && totals.usd > 0))
+        (isActual ||
+          (!isUnexpired &&
+            (!incomplete || hasCleanPartialEst) &&
+            (hasCleanPartialEst ? cleanDeltaFrac : deltaFrac) >= minEstDeltaForWindow(win) &&
+            fullTokens > 0 &&
+            fullUsd > 0))
       ) {
         projectedHistory.push(cycleObj);
       }
 
-      prevEndBound = Math.min(endBound, (firstDepletedTs || lastTs) + FLUSH_GRACE_MS);
+      prevEndBound = Math.min(endBound, (depletedEndTs || lastTs) + FLUSH_GRACE_MS);
     }
 
     if (latestActiveCandidate) {
@@ -1421,16 +1498,18 @@ export function createUsageStatsManager({
         }
       : null;
 
-    const curLiveEst =
-      cur && !cur.incomplete && curDelta >= minDeltaFrac && curUsedTokens > 0 && curUsedUsd > 0
-        ? {
-            usd: curUsedUsd / curDelta,
-            cny: (curUsedUsd / curDelta) * rate,
-            tokens: Math.round(curUsedTokens / curDelta),
-            deltaFrac: curDelta,
-            cacheHitRate: curCacheHitRate,
-          }
-        : null;
+    const estCalc = computeEffectiveCycleEst(cur, win);
+    const curLiveEst = estCalc
+      ? {
+          usd: estCalc.usd,
+          cny: estCalc.usd * rate,
+          tokens: estCalc.tokens,
+          deltaFrac: estCalc.deltaFrac,
+          cacheHitRate: curCacheHitRate,
+          partial: estCalc.partial,
+          badDeltaFrac: estCalc.badDeltaFrac,
+        }
+      : null;
 
     // Tier 1: Current cycle completed full 100% -> 0%
     if (cur && cur.completedFull && cur.startedFromFull && !cur.incomplete && curUsedTokens > 0 && curUsedUsd > 0) {
@@ -1476,6 +1555,7 @@ export function createUsageStatsManager({
       );
       const costDiverged = Boolean(
         curLiveEst &&
+          !curLiveEst.partial &&
           curDelta >= DRIFT_MIN_DELTA_FRAC &&
           latestActual.fullUsd > 0 &&
           Math.abs(curLiveEst.usd - latestActual.fullUsd) / latestActual.fullUsd > DRIFT_COST_RATIO_THRESHOLD
@@ -1522,17 +1602,20 @@ export function createUsageStatsManager({
       };
     }
 
-    // Tier 3a: Live estimate in current cycle
+    // Tier 3a: Live estimate in current cycle (complete or clean-segment partial)
     if (curLiveEst) {
       return {
         status: 'est',
-        source: 'current-est',
+        source: curLiveEst.partial ? 'current-partial-est' : 'current-est',
+        partialEst: Boolean(curLiveEst.partial),
+        cleanDeltaFrac: curLiveEst.deltaFrac,
+        badDeltaFrac: curLiveEst.badDeltaFrac || 0,
         fullUsd: curLiveEst.usd,
         fullCny: curLiveEst.cny,
         fullTokens: curLiveEst.tokens,
         measuredAt: cur.lastSeenAt || nowMs,
         cacheHitRate: curCacheHitRate,
-        deltaFrac: curDelta,
+        deltaFrac: curLiveEst.deltaFrac,
         planName: effPlan,
         currentUsed,
         currentLiveEst: curLiveEst,
@@ -1540,19 +1623,20 @@ export function createUsageStatsManager({
       };
     }
 
-    // Tier 3b: Latest high-confidence historical estimate
-    const latestHistEst =
+    // Tier 3b: Latest high-confidence historical estimate (prefer complete, then clean-segment partial)
+    const matchHistEst = (allowPartial) =>
       histList.find(
         (h) =>
           h.poolKey === poolKey &&
           h.window === win &&
           h.mode === 'est' &&
-          !h.incomplete &&
-          Number(h.deltaFrac) >= minDeltaFrac &&
+          (!h.incomplete || (allowPartial && h.partialEst)) &&
+          Number(h.cleanDeltaFrac || h.deltaFrac) >= minDeltaFrac &&
           h.fullUsd > 0 &&
           h.fullTokens > 0 &&
           planMatches(h)
       ) || null;
+    const latestHistEst = matchHistEst(false) || matchHistEst(true);
 
     if (latestHistEst) {
       const histCacheHit =
@@ -1561,7 +1645,10 @@ export function createUsageStatsManager({
           : 0;
       return {
         status: 'est',
-        source: 'last-est',
+        source: latestHistEst.partialEst ? 'last-partial-est' : 'last-est',
+        partialEst: Boolean(latestHistEst.partialEst),
+        cleanDeltaFrac: Number(latestHistEst.cleanDeltaFrac || latestHistEst.deltaFrac) || 0,
+        badDeltaFrac: Number(latestHistEst.badDeltaFrac) || 0,
         fullUsd: latestHistEst.fullUsd,
         fullCny: latestHistEst.fullUsd * rate,
         fullTokens: latestHistEst.fullTokens,
@@ -1695,14 +1782,12 @@ export function createUsageStatsManager({
         const isActual = Boolean(
           cycle.completedFull && cycle.startedFromFull && !cycle.incomplete && usedTokens > 0 && usedUsd > 0
         );
-        if (
-          !isActual &&
-          (cycle.incomplete || deltaFrac < minEstDeltaForWindow(cycle.window) || usedTokens <= 0 || usedUsd <= 0)
-        ) {
+        const estCalc = isActual ? null : computeEffectiveCycleEst(cycle, cycle.window);
+        if (!isActual && !estCalc) {
           continue;
         }
-        const fullUsd = isActual ? usedUsd : usedUsd / deltaFrac;
-        const fullTokens = isActual ? usedTokens : Math.round(usedTokens / deltaFrac);
+        const fullUsd = isActual ? usedUsd : estCalc.usd;
+        const fullTokens = isActual ? usedTokens : estCalc.tokens;
         if (!Number.isFinite(fullUsd) || fullUsd <= 0 || !Number.isFinite(fullTokens) || fullTokens <= 0) continue;
         records.push({
           id: cycle.id,
@@ -1721,6 +1806,13 @@ export function createUsageStatsManager({
           deltaFrac,
           mode: isActual ? 'actual' : 'est',
           incomplete: Boolean(cycle.incomplete),
+          ...(estCalc?.partial
+            ? {
+                partialEst: true,
+                cleanDeltaFrac: estCalc.deltaFrac,
+                badDeltaFrac: estCalc.badDeltaFrac,
+              }
+            : {}),
           usedUsd,
           usedCny: usedUsd * rate,
           fullUsd,
@@ -1739,7 +1831,8 @@ export function createUsageStatsManager({
       for (const h of proj.history) {
         if (filterWin !== 'all' && h.window !== filterWin) continue;
         const isActual = h.mode === 'actual' && !h.incomplete;
-        if (!isActual && (h.incomplete || Number(h.deltaFrac) < minEstDeltaForWindow(h.window))) continue;
+        const okPartial = Boolean(h.incomplete && h.partialEst && Number(h.cleanDeltaFrac) >= minEstDeltaForWindow(h.window));
+        if (!isActual && !okPartial && (h.incomplete || Number(h.deltaFrac) < minEstDeltaForWindow(h.window))) continue;
         records.push({
           ...h,
           isActive: false,

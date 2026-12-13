@@ -813,7 +813,9 @@ function renderUsageStatsHistoryTabHtml(us) {
                     const winLbl = s.window === '5h' ? '5h 满额' : '周满额';
                     const isActual = s.status === 'actual';
                     const isDrift = s.source === 'drift-est';
-                    const badgeCls = isDrift
+                    const isPartialEst = s.status === 'est' && Boolean(s.partialEst);
+                    const isIncomplete = s.status === 'none' && Boolean(s.currentUsed?.incomplete);
+                    const badgeCls = isDrift || isIncomplete
                       ? 'is-drift'
                       : isActual
                         ? 'is-actual'
@@ -824,13 +826,26 @@ function renderUsageStatsHistoryTabHtml(us) {
                       ? '疑似调额'
                       : isActual
                         ? '实测'
-                        : s.status === 'est'
-                          ? '推算'
-                          : '追踪中';
+                        : isPartialEst
+                          ? '残缺推算'
+                          : s.status === 'est'
+                            ? '推算'
+                            : isIncomplete
+                              ? '样本残缺'
+                              : '追踪中';
+                    const cleanPct = Math.round((Number(s.cleanDeltaFrac) || 0) * 100);
+                    const badPct = Math.round((Number(s.badDeltaFrac) || 0) * 100);
+                    const badgeTitle = isPartialEst
+                      ? ` title="${escapeHtml(`已自动剔除约 ${badPct}% 跨端/漏计断层，仅基于其余 ${cleanPct}% 干净区间推算`)}"`
+                      : isIncomplete
+                        ? ' title="本周期包含未在本机统计的大额额度消耗（如其他设备使用），且干净样本不足，暂不推算满额"'
+                        : '';
                     const mainMoney = s.status === 'none' ? '—' : moneyOf(s.fullCny, s.fullUsd);
                     const mainTok =
                       s.status === 'none'
-                        ? `待消耗 ≥${s.window === 'weekly' ? '5%' : '10%'}`
+                        ? isIncomplete
+                          ? '含跨端/漏计消耗'
+                          : `待消耗 ≥${s.window === 'weekly' ? '5%' : '10%'}`
                         : `参考 ${formatCompactTokensShort(s.fullTokens)}`;
                     const subBits = [];
                     if (s.currentUsed && s.currentUsed.tokens > 0) {
@@ -845,7 +860,7 @@ function renderUsageStatsHistoryTabHtml(us) {
                       <div class="aq-us-win-box">
                         <div class="aq-us-card-top">
                           <span>${winLbl}</span>
-                          <span class="aq-us-badge ${badgeCls}">${badgeText}</span>
+                          <span class="aq-us-badge ${badgeCls}"${badgeTitle}>${badgeText}</span>
                         </div>
                         <div class="aq-us-cap-hero">
                           <span class="aq-us-cap-money">${escapeHtml(mainMoney)}</span>
@@ -922,6 +937,7 @@ function renderUsageStatsHistoryTabHtml(us) {
                 .map((r) => {
                   const isActual = r.mode === 'actual';
                   const isTrack = r.mode === 'tracking';
+                  const isPartial = !isActual && Boolean(r.partialEst);
                   const isCurActive = isCurActiveRow(r);
                   const badgeCls = isActual
                     ? 'is-actual'
@@ -938,11 +954,20 @@ function renderUsageStatsHistoryTabHtml(us) {
                       ? isCurActive
                         ? isTrack
                           ? '进行中'
-                          : '进行中·推算'
+                          : isPartial
+                            ? '进行中·残缺推算'
+                            : '进行中·推算'
                         : isTrack
                           ? '未重置'
-                          : '未重置·推算'
-                      : '推算';
+                          : isPartial
+                            ? '未重置·残缺推算'
+                            : '未重置·推算'
+                      : isPartial
+                        ? '残缺推算'
+                        : '推算';
+                  const rowBadgeTitle = isPartial
+                    ? ` title="${escapeHtml(`已剔除约 ${Math.round((Number(r.badDeltaFrac) || 0) * 100)}% 漏计断层，基于其余 ${Math.round((Number(r.cleanDeltaFrac) || 0) * 100)}% 干净区间推算`)}"`
+                    : '';
                   const spanStr = `${Math.round((Number(r.startFrac) || 0) * 100)}% → ${Math.round((Number(r.endFrac) || 0) * 100)}%`;
                   const usedStr = `${moneyOf(r.usedCny, r.usedUsd)} · ${formatCompactTokensShort(r.usedTokens)}`;
                   const fullMoneyStr = r.fullUsd > 0 ? moneyOf(r.fullCny, r.fullUsd) : '—';
@@ -960,7 +985,7 @@ function renderUsageStatsHistoryTabHtml(us) {
                       <td>${escapeHtml(formatShortDateTime(r.endTs || r.startTs))}</td>
                       <td class="aq-us-tbl-email" title="${escapeHtml(r.email)}">${escapeHtml(r.email.length > 22 ? `${r.email.slice(0, 21)}…` : r.email)}${r.planName ? ` <span class="aq-qp-badge">${escapeHtml(r.planName)}</span>` : ''}</td>
                       <td>${escapeHtml(shortMatrixPoolLabel(r.poolKey, r.groupName))} · ${r.window === '5h' ? '5h' : '周'}</td>
-                      <td><span class="aq-us-badge ${badgeCls}">${badgeText}</span></td>
+                      <td><span class="aq-us-badge ${badgeCls}"${rowBadgeTitle}>${badgeText}</span></td>
                       <td>${escapeHtml(spanStr)}</td>
                       <td class="is-num">${escapeHtml(usedStr)}</td>
                       <td class="is-num" style="font-weight:600">${escapeHtml(fullMoneyStr)}</td>

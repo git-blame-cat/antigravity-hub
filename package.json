@@ -1,6 +1,6 @@
 {
   "name": "antigravity-quota-injector",
-  "version": "0.1.236",
+  "version": "0.1.240",
   "private": true,
   "type": "module",
   "description": "Lightweight CDP injector displaying per-turn token metrics, context usage and quota indicator in Antigravity.",
@@ -20,7 +20,9 @@
     "test": "node scripts/check.mjs",
     "build:sea": "node scripts/build-sea.mjs",
     "package:macos": "node scripts/package-macos.mjs",
-    "package:windows": "node scripts/package-windows.mjs"
+    "package:macos:local": "node scripts/package-macos-local.mjs",
+    "package:windows": "node scripts/package-windows.mjs",
+    "clean": "node -e \"import('node:fs').then(fs => { for (const d of ['build', 'release']) fs.rmSync(d, { recursive: true, force: true }); })\""
   },
   "engines": {
     "node": ">=22.13.0"

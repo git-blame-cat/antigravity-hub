@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { createMacDmg } from './package-macos-dmg.mjs';
 
@@ -14,7 +15,6 @@ const executable = resolve(contents, 'MacOS', 'Antigravity Quota Injector');
 const resources = resolve(contents, 'Resources');
 const worker = resolve(resources, 'Antigravity Quota Injector Worker');
 const launcherSource = resolve(root, 'src', 'macos-launcher.swift');
-const launcher = resolve(root, 'build', `macos-launcher-${options.architecture}`);
 const swiftArchitecture = options.architecture === 'x64' ? 'x86_64' : 'arm64';
 const inputExecutable = resolve(options.inputExecutable);
 const dmgPath = resolve(
@@ -28,20 +28,27 @@ await mkdir(resolve(contents, 'MacOS'), { recursive: true });
 await mkdir(resources, { recursive: true });
 
 await cp(inputExecutable, worker);
-execFileSync(
-  '/usr/bin/xcrun',
-  [
-    'swiftc',
-    '-target',
-    `${swiftArchitecture}-apple-macos12.0`,
-    '-O',
-    launcherSource,
-    '-o',
-    launcher,
-  ],
-  { stdio: 'inherit' }
-);
-await cp(launcher, executable);
+// 将 Swift 编译中间产物放入系统临时目录，避免污染仓库 build/
+const launcherTempDir = await mkdtemp(join(tmpdir(), `aq-macos-launcher-${options.architecture}-`));
+try {
+  const launcher = join(launcherTempDir, 'macos-launcher');
+  execFileSync(
+    '/usr/bin/xcrun',
+    [
+      'swiftc',
+      '-target',
+      `${swiftArchitecture}-apple-macos12.0`,
+      '-O',
+      launcherSource,
+      '-o',
+      launcher,
+    ],
+    { stdio: 'inherit' }
+  );
+  await cp(launcher, executable);
+} finally {
+  await rm(launcherTempDir, { recursive: true, force: true });
+}
 
 await cp(resolve(root, 'assets', 'AppIcon.icns'), resolve(resources, 'AppIcon.icns'));
 await cp(resolve(options.nodeLicense), resolve(resources, 'NODE_LICENSE.txt'));

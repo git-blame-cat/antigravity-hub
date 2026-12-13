@@ -119,14 +119,27 @@ export function formatPricingSourceNote(cost) {
       ? labelMap[providers[0]] || '标准 API 价格'
       : '多供应商标准 API 价格';
 
+  let tierText = '';
   if (cost.hasTieredContext) {
     const tiers = Array.isArray(cost.contextTiers) ? cost.contextTiers : [];
     const hasShort = tiers.includes('short');
     const hasLong = tiers.includes('long');
-    const tierText = hasShort && hasLong ? '混合上下文' : hasLong ? '长上下文' : '短上下文';
-    return `${baseLabel} · ${tierText}`;
+    tierText = hasShort && hasLong ? '混合上下文' : hasLong ? '长上下文' : '短上下文';
   }
-  return baseLabel;
+
+  const multipliers = Array.isArray(cost.quotaMultipliers)
+    ? cost.quotaMultipliers.filter((v) => Number(v) > 1)
+    : Number(cost.quotaMultiplier) > 1
+      ? [Number(cost.quotaMultiplier)]
+      : [];
+  const multText =
+    multipliers.length === 1
+      ? `含 Antigravity ${multipliers[0]}x 配额倍率`
+      : multipliers.length > 1
+        ? '含 Antigravity 配额倍率'
+        : '';
+
+  return [baseLabel, tierText, multText].filter(Boolean).join(' · ');
 }
 
 export function resolveTurnElapsedMs(
