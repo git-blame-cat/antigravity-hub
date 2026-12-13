@@ -68,18 +68,53 @@ export function getAppDataPaths(channel = 'stable') {
     portFile = path.join(xdgConfig, appDirName, 'DevToolsActivePort');
   }
 
-  const stateDir = path.join(home, '.gemini', 'antigravity', 'quota-injector');
+  const stateDir = path.join(home, geminiSubDir, 'antigravity-hub');
   return {
     channel,
     portFile,
     appSupportDir: path.dirname(portFile),
     conversationsDir: path.join(home, geminiSubDir, 'conversations'),
     stateDir,
+    legacyStateDir: path.join(home, geminiSubDir, 'quota-injector'),
     accountsFile: path.join(stateDir, 'accounts.json'),
     groupsFile: path.join(stateDir, 'conversation-groups.json'),
     uiPrefsFile: path.join(stateDir, 'ui-prefs.json'),
     windowLayoutFile: path.join(stateDir, 'window-layout.json'),
   };
+}
+
+/**
+ * 首次切换到 antigravity-hub 状态目录时，从旧 quota-injector 目录无损复制持久化数据。
+ */
+export function migrateLegacyStateDir(paths) {
+  const nextDir = paths?.stateDir;
+  const legacyDir = paths?.legacyStateDir;
+  if (!nextDir || !legacyDir || nextDir === legacyDir) return { migrated: false, copied: 0 };
+  if (!fs.existsSync(legacyDir)) return { migrated: false, copied: 0 };
+
+  const sentinelFiles = ['accounts.json', 'quota-history.json', 'usage-stats-cache.json', 'config.json'];
+  if (sentinelFiles.some((name) => fs.existsSync(path.join(nextDir, name)))) {
+    return { migrated: false, copied: 0 };
+  }
+
+  let copied = 0;
+  try {
+    fs.mkdirSync(nextDir, { recursive: true });
+    const entries = fs.readdirSync(legacyDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const name = entry.name;
+      if (/\.(?:tmp|pid|log)$/i.test(name) || name.startsWith('daemon')) continue;
+      const src = path.join(legacyDir, name);
+      const dst = path.join(nextDir, name);
+      if (fs.existsSync(dst)) continue;
+      fs.copyFileSync(src, dst, fs.constants.COPYFILE_EXCL);
+      copied += 1;
+    }
+    return { migrated: copied > 0, copied };
+  } catch {
+    return { migrated: copied > 0, copied };
+  }
 }
 
 const DEFAULT_USER_CONFIG = {

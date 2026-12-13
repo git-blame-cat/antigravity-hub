@@ -11,6 +11,7 @@ import { createUpdateManager, getDefaultAppDataDir } from './app-update/manager.
 import {
   fetchCdpTargets,
   getAppDataPaths,
+  migrateLegacyStateDir,
   readDebugPort,
   readPackageVersion,
   readUserConfig,
@@ -471,7 +472,7 @@ export async function runLauncher({
   delete process.env.AQ_DETACHED_CHILD;
   delete process.env.AQ_LAUNCH_STATUS_FILE;
   delete process.env.ANTIGRAVITY_QUOTA_DEV_EXTERNAL_START;
-  process.title = 'Antigravity Quota Injector';
+  process.title = 'Antigravity Hub';
   const logPath = installFileLogger();
   if (!explicitStart) {
     const reason = '请通过桌面应用入口或 npm run launch 启动';
@@ -481,6 +482,7 @@ export async function runLauncher({
   }
 
   const paths = getAppDataPaths('stable');
+  migrateLegacyStateDir(paths);
   const userCfg = readUserConfig(paths.stateDir);
   const runtimeIdentity = computeDevRuntimeIdentity();
   const launchStatus = { phase: 'starting', revision: 0 };
@@ -563,7 +565,7 @@ export async function runLauncher({
     if (!ensured.ok) {
       console.error(`[launcher] ${ensured.reason}`);
       if (!once) {
-        showNativeFailureNotice('Antigravity Quota Injector', ensured.reason);
+        showNativeFailureNotice('Antigravity Hub', ensured.reason);
       }
       writeLaunchStatusFile(statusFile, {
         ok: false,

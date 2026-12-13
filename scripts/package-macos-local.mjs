@@ -47,7 +47,7 @@ try {
     { cwd: root, stdio: 'inherit' }
   );
 
-  const dmgName = `Antigravity-Quota-Injector-${packageJson.version}-macos-${options.architecture}.dmg`;
+  const dmgName = `Antigravity-Hub-${packageJson.version}-macos-${options.architecture}.dmg`;
   const stagedDmg = join(stageOutDir, dmgName);
   const finalDmg = join(outputDir, dmgName);
 
@@ -57,7 +57,7 @@ try {
   await moveFile(stagedDmg, finalDmg);
 
   if (options.keepApp) {
-    const appName = 'Antigravity Quota Injector.app';
+    const appName = 'Antigravity Hub.app';
     await cp(join(stageOutDir, appName), join(outputDir, appName), { recursive: true });
   }
 
@@ -97,7 +97,7 @@ async function ensureCachedNodeRuntime({ nodeVersion: version, architecture }) {
     homedir(),
     'Library',
     'Caches',
-    'antigravity-quota-injector',
+    'antigravity-hub',
     'node-runtimes',
     runtimeName
   );

@@ -23,7 +23,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 
-const LAUNCH_AGENT_LABEL = 'com.antigravity.quota-injector';
+const LAUNCH_AGENT_LABEL = 'com.antigravity.hub';
+const LEGACY_LAUNCH_AGENT_LABEL = 'com.antigravity.quota-injector';
 
 function getLaunchAgentPath() {
   return path.join(os.homedir(), 'Library', 'LaunchAgents', `${LAUNCH_AGENT_LABEL}.plist`);
@@ -63,7 +64,7 @@ if (!isNodeVersionSupported()) {
   const errMsg = `需要 Node.js >= ${MIN_NODE_MAJOR}.${MIN_NODE_MINOR}.0，当前版本为 ${process.version}。请升级 Node.js 后重试。`;
   console.error(errMsg);
   if (process.platform === 'win32' && ['launch', 'install-app', 'install'].includes(cmd)) {
-    showWindowsNotice('Antigravity Quota', errMsg, { icon: 16 });
+    showWindowsNotice('Antigravity Hub', errMsg, { icon: 16 });
   }
   process.exit(1);
 }
@@ -73,6 +74,7 @@ const {
   cleanupOpenTargets,
   fetchCdpTargets,
   getAppDataPaths,
+  migrateLegacyStateDir,
   readDebugPort,
   readUserConfig,
   runDaemon,
@@ -86,6 +88,7 @@ const { readSingleInstanceStatus } = await import('./single-instance.mjs');
 
 async function cmdDoctor() {
   const paths = getAppDataPaths('stable');
+  migrateLegacyStateDir(paths);
   const userCfg = readUserConfig(paths.stateDir);
   const port = readDebugPort(paths.portFile);
   const targets = port ? await fetchCdpTargets(port) : [];
@@ -317,10 +320,14 @@ function cmdInstallService() {
 
 async function cmdUninstallService() {
   if (process.platform === 'darwin') {
-    const plistPath = getLaunchAgentPath();
     const uid = process.getuid();
-    spawnSync('launchctl', ['bootout', `gui/${uid}`, plistPath], { stdio: 'ignore' });
-    if (fs.existsSync(plistPath)) fs.unlinkSync(plistPath);
+    for (const plistPath of [
+      getLaunchAgentPath(),
+      path.join(os.homedir(), 'Library', 'LaunchAgents', `${LEGACY_LAUNCH_AGENT_LABEL}.plist`),
+    ]) {
+      spawnSync('launchctl', ['bootout', `gui/${uid}`, plistPath], { stdio: 'ignore' });
+      if (fs.existsSync(plistPath)) fs.unlinkSync(plistPath);
+    }
   } else if (process.platform === 'win32') {
     const paths = getAppDataPaths('stable');
     uninstallWindowsAppEntry({ stateDir: paths.stateDir });
@@ -332,9 +339,10 @@ async function cmdUninstallService() {
 
 if (cmd === 'start' || cmd === 'daemon') {
   const paths = getAppDataPaths('stable');
+  migrateLegacyStateDir(paths);
   const userCfg = readUserConfig(paths.stateDir);
   const { version } = buildClientScript(userCfg);
-  console.log(`[antigravity-quota-injector] starting (${version}) once=${once} followApp=${followAppFlag}`);
+  console.log(`[antigravity-hub] starting (${version}) once=${once} followApp=${followAppFlag}`);
   await runDaemon({ once, followApp: followAppFlag });
 } else if (cmd === 'launch') {
   await cmdLaunch();

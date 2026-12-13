@@ -5,7 +5,7 @@ import path from 'node:path';
 
 export const MIN_NODE_MAJOR = 22;
 export const MIN_NODE_MINOR = 13;
-export const WINDOWS_SHORTCUT_NAME = 'Antigravity Quota';
+export const WINDOWS_SHORTCUT_NAME = 'Antigravity Hub';
 export const ANTIGRAVITY_REMOTE_DEBUGGING_ARGS = ['--remote-debugging-port=0'];
 
 export function parseNodeVersion(versionStr = process.versions?.node || process.version) {
@@ -488,6 +488,7 @@ export function isAntigravityBundleId(bundleId = '') {
   return (
     low === 'com.google.antigravity' ||
     low.startsWith('com.google.antigravity.') ||
+    low === 'com.git-blame-cat.antigravity-hub' ||
     low === 'com.git-blame-cat.antigravity-quota-injector'
   );
 }
@@ -672,7 +673,7 @@ export function isPidAlive(pid) {
 export function matchesQuotaInjectorCommand(text) {
   const s = String(text || '');
   if (!s.trim()) return false;
-  return /(?:^|[\\/\s"'])(?:cli|launcher)\.mjs\b|antigravity[\s-]+quota[\s-]+injector/i.test(s);
+  return /(?:^|[\\/\s"'])(?:cli|launcher)\.mjs\b|antigravity[\s-]+(?:hub|quota[\s-]+injector)/i.test(s);
 }
 
 export function isQuotaInjectorDaemonPid(
@@ -721,7 +722,7 @@ export function isQuotaInjectorDaemonPid(
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       });
-      return parseWindowsTasklistCsv(csv, ['node.exe', 'Antigravity Quota Injector.exe']).includes(pid);
+      return parseWindowsTasklistCsv(csv, ['node.exe', 'Antigravity Hub.exe', 'Antigravity Quota Injector.exe']).includes(pid);
     }
 
     const out = execFileSyncFn('ps', ['-p', String(pid), '-o', 'command='], {

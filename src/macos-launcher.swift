@@ -7,7 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   private var logPath: String {
     FileManager.default.homeDirectoryForCurrentUser
-      .appendingPathComponent("Library/Logs/Antigravity Quota Injector/injector.log").path
+      .appendingPathComponent("Library/Logs/Antigravity Hub/injector.log").path
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
@@ -28,7 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   private func launchWorker() {
-    guard let workerPath = Bundle.main.path(forResource: "Antigravity Quota Injector Worker", ofType: nil) else {
+    guard let workerPath = Bundle.main.path(forResource: "Antigravity Hub Worker", ofType: nil) else {
       showStartupFailure("正式包缺少启动 Worker。")
       NSApp.terminate(nil)
       return
@@ -77,7 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     NSApp.activate(ignoringOtherApps: true)
     let alert = NSAlert()
     alert.alertStyle = .critical
-    alert.messageText = "Antigravity Quota Injector 启动失败"
+    alert.messageText = "Antigravity Hub 启动失败"
     alert.informativeText = "\(reason)\n\n请查看日志：\n\(logPath)"
     alert.addButton(withTitle: "知道了")
     alert.runModal()

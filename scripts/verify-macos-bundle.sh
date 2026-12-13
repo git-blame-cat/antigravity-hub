@@ -27,7 +27,7 @@ if [[ -n "${expected_identity}" && "${expected_identity}" != "-" ]]; then
     echo "::error::Designated requirement is tied to cdhash instead of stable certificate root."
     exit 1
   fi
-  if ! grep -Fq 'identifier "com.git-blame-cat.antigravity-quota-injector"' <<< "${designated_requirement}"; then
+  if ! grep -Fq 'identifier "com.git-blame-cat.antigravity-hub"' <<< "${designated_requirement}"; then
     echo "::error::Designated requirement missing bundle identifier."
     exit 1
   fi
@@ -47,4 +47,4 @@ trap cleanup EXIT
 
 hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "${mount_dir}" "${dmg_path}" >/dev/null
 mounted=true
-codesign --verify --deep --strict --verbose=2 "${mount_dir}/Antigravity Quota Injector.app"
+codesign --verify --deep --strict --verbose=2 "${mount_dir}/Antigravity Hub.app"

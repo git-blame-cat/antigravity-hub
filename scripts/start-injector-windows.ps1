@@ -8,7 +8,7 @@ $localAppDataRoot = if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
 } else {
   $env:LOCALAPPDATA
 }
-$logRoot = Join-Path $localAppDataRoot "Antigravity Quota Injector\Logs"
+$logRoot = Join-Path $localAppDataRoot "Antigravity Hub\Logs"
 $bootstrapLog = Join-Path $logRoot "launcher.log"
 $stdoutLog = Join-Path $logRoot "injector-stdout.log"
 $stderrLog = Join-Path $logRoot "injector-stderr.log"

@@ -11,7 +11,7 @@ const packageJson = JSON.parse(await readFile(resolve(root, 'package.json'), 'ut
 const outputDir = resolve(options.outputDir);
 const output = resolve(
   outputDir,
-  `Antigravity-Quota-Injector-${packageJson.version}-windows-x64-Setup.exe`
+  `Antigravity-Hub-${packageJson.version}-windows-x64-Setup.exe`
 );
 await mkdir(outputDir, { recursive: true });
 

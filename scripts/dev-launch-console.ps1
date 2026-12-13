@@ -1,6 +1,6 @@
 param(
   [string]$BootstrapPath = (Join-Path $PSScriptRoot "start-injector-windows.ps1"),
-  [string]$LogRoot = (Join-Path $env:LOCALAPPDATA "Antigravity Quota Injector\Logs")
+  [string]$LogRoot = (Join-Path $env:LOCALAPPDATA "Antigravity Hub\Logs")
 )
 
 $ErrorActionPreference = "Stop"

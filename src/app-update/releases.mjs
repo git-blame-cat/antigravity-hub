@@ -1,6 +1,6 @@
 import { compareVersions } from '../single-instance.mjs';
 
-export const GITHUB_REPOSITORY = 'git-blame-cat/antigravity-quota-injector';
+export const GITHUB_REPOSITORY = 'git-blame-cat/antigravity-hub';
 export const UPDATE_MANIFEST_URL = `https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/update.json`;
 export const RELEASES_URL = `https://api.github.com/repos/${GITHUB_REPOSITORY}/releases?per_page=100`;
 export const RELEASES_PAGE_URL = `https://github.com/${GITHUB_REPOSITORY}/releases`;
@@ -32,7 +32,7 @@ export function releaseUpdate(
   const suffix = expectedAssetSuffix(platform, arch);
   if (!suffix) return null;
 
-  const name = `Antigravity-Quota-Injector-${remote}-${suffix}`;
+  const name = `Antigravity-Hub-${remote}-${suffix}`;
   const asset = release.assets?.find((item) => item.name === name && item.state === 'uploaded');
   if (
     !asset ||
@@ -129,7 +129,7 @@ function requestOptions(etag) {
   return {
     headers: {
       Accept: 'application/vnd.github+json',
-      'User-Agent': 'antigravity-quota-injector',
+      'User-Agent': 'antigravity-hub',
       ...(etag ? { 'If-None-Match': etag } : {}),
     },
     signal: AbortSignal.timeout(15_000),

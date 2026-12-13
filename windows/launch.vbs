@@ -69,7 +69,7 @@ Function FindNodeExe(fso, shell, nodePathFile)
   Next
 End Function
 
-Dim fso, shell, scriptDir, projectRoot, cliPath, stateDir, nodePathFile, nodeExe
+Dim fso, shell, scriptDir, projectRoot, cliPath, stateDir, legacyStateDir, nodePathFile, nodeExe
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set shell = CreateObject("WScript.Shell")
 
@@ -78,16 +78,20 @@ projectRoot = fso.GetParentFolderName(scriptDir)
 cliPath = fso.BuildPath(projectRoot, "src\cli.mjs")
 
 If Not fso.FileExists(cliPath) Then
-  MsgBox "cli.mjs not found: " & cliPath, vbCritical, "Antigravity Quota"
+  MsgBox "cli.mjs not found: " & cliPath, vbCritical, "Antigravity Hub"
   WScript.Quit 1
 End If
 
-stateDir = shell.ExpandEnvironmentStrings("%USERPROFILE%") & "\.gemini\antigravity\quota-injector"
+stateDir = shell.ExpandEnvironmentStrings("%USERPROFILE%") & "\.gemini\antigravity\antigravity-hub"
+legacyStateDir = shell.ExpandEnvironmentStrings("%USERPROFILE%") & "\.gemini\antigravity\quota-injector"
 nodePathFile = stateDir & "\node-path.txt"
+If Not fso.FileExists(nodePathFile) And fso.FileExists(legacyStateDir & "\node-path.txt") Then
+  nodePathFile = legacyStateDir & "\node-path.txt"
+End If
 nodeExe = FindNodeExe(fso, shell, nodePathFile)
 
 If nodeExe = "" Then
-  MsgBox "Node.js (>= 22.13.0) was not found." & vbCrLf & "Please install Node.js 22.13+ or run: npm run install-app", vbExclamation, "Antigravity Quota"
+  MsgBox "Node.js (>= 22.13.0) was not found." & vbCrLf & "Please install Node.js 22.13+ or run: npm run install-app", vbExclamation, "Antigravity Hub"
   WScript.Quit 1
 End If
 

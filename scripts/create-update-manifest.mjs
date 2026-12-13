@@ -18,9 +18,9 @@ if (!VERSION_RE.test(version)) throw new Error('Invalid package version');
 const tag = `v${version}`;
 const body = await readFile(resolve('docs', 'releases', `${version}.md`), 'utf8');
 const expectedNames = [
-  `Antigravity-Quota-Injector-${version}-macos-arm64.dmg`,
-  `Antigravity-Quota-Injector-${version}-macos-x64.dmg`,
-  `Antigravity-Quota-Injector-${version}-windows-x64-Setup.exe`,
+  `Antigravity-Hub-${version}-macos-arm64.dmg`,
+  `Antigravity-Hub-${version}-macos-x64.dmg`,
+  `Antigravity-Hub-${version}-windows-x64-Setup.exe`,
 ];
 
 const assets = [];
@@ -75,7 +75,7 @@ async function fetchReleases(repo, authorization) {
       headers: {
         Accept: 'application/vnd.github+json',
         Authorization: `Bearer ${authorization}`,
-        'User-Agent': 'antigravity-quota-injector-release',
+        'User-Agent': 'antigravity-hub-release',
         'X-GitHub-Api-Version': '2022-11-28',
       },
     });

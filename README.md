@@ -1,4 +1,4 @@
-# Antigravity Quota Injector
+# Antigravity Hub
 
 为 macOS 和 Windows 版 Antigravity 桌面客户端提供无侵入 CDP 运行时注入，支持双端独立应用入口、GitHub Releases 自动打包与原地自动更新：
 
@@ -11,9 +11,9 @@
 
 ### macOS
 
-1. 从 [GitHub Releases](https://github.com/git-blame-cat/antigravity-quota-injector/releases) 下载对应架构的安装包：Apple Silicon 选择 `Antigravity-Quota-Injector-<版本号>-macos-arm64.dmg`，Intel Mac 选择 `Antigravity-Quota-Injector-<版本号>-macos-x64.dmg`。
-2. 打开 DMG，将 `Antigravity Quota Injector.app` 拖入“应用程序”。
-3. 双击 `Antigravity Quota Injector`：
+1. 从 [GitHub Releases](https://github.com/git-blame-cat/antigravity-hub/releases) 下载对应架构的安装包：Apple Silicon 选择 `Antigravity-Hub-<版本号>-macos-arm64.dmg`，Intel Mac 选择 `Antigravity-Hub-<版本号>-macos-x64.dmg`。
+2. 打开 DMG，将 `Antigravity Hub.app` 拖入“应用程序”。
+3. 双击 `Antigravity Hub`：
    - 若 Antigravity 未打开，会自动拉起 Antigravity 并开始注入；
    - 若 Antigravity 已打开，会直接附着注入；
    - 退出 Antigravity 后，注入器与包装应用会自动退出。
@@ -22,14 +22,14 @@
 
 ### Windows
 
-1. 从 [GitHub Releases](https://github.com/git-blame-cat/antigravity-quota-injector/releases) 下载 `Antigravity-Quota-Injector-<版本号>-windows-x64-Setup.exe`。
-2. 运行安装程序（默认安装到 `%LOCALAPPDATA%\Programs\Antigravity Quota Injector`，仅创建桌面与开始菜单快捷方式，**不设置开机自启动**）。
-3. 双击桌面或开始菜单中的 `Antigravity Quota Injector`（无黑窗）：
+1. 从 [GitHub Releases](https://github.com/git-blame-cat/antigravity-hub/releases) 下载 `Antigravity-Hub-<版本号>-windows-x64-Setup.exe`。
+2. 运行安装程序（默认安装到 `%LOCALAPPDATA%\Programs\Antigravity Hub`，仅创建桌面与开始菜单快捷方式，**不设置开机自启动**；若此前安装过旧版 `Antigravity Quota Injector` 会自动清理旧快捷方式并接管卸载条目）。
+3. 双击桌面或开始菜单中的 `Antigravity Hub`（无黑窗）：
    - 若 Antigravity 未打开，会自动拉起 `Antigravity.exe` 并开始注入；
    - 若 Antigravity 已打开，会直接附着注入；
    - 关闭 Antigravity 后，注入器自动退出。
 
-> 若 Antigravity 安装在非默认便携目录导致未自动识别，可在 `%USERPROFILE%\.gemini\antigravity\quota-injector\config.json` 中添加 `{"antigravityExe": "D:\\Tools\\Antigravity\\Antigravity.exe"}`。
+> 若 Antigravity 安装在非默认便携目录导致未自动识别，可在 `%USERPROFILE%\.gemini\antigravity\antigravity-hub\config.json` 中添加 `{"antigravityExe": "D:\\Tools\\Antigravity\\Antigravity.exe"}`。
 > 说明：多账号快照与一键切号依赖 macOS Keychain，Windows 上会保留该区域 UI 并禁用操作按钮，提示“Windows 暂不支持账号快照与一键切换”。
 
 ## 本地开发与调试
@@ -65,5 +65,5 @@ npm run verify
 
 ## 日志目录
 
-- macOS：`~/Library/Logs/Antigravity Quota Injector/injector.log`
-- Windows：`%LOCALAPPDATA%\Antigravity Quota Injector\Logs\injector.log`
+- macOS：`~/Library/Logs/Antigravity Hub/injector.log`
+- Windows：`%LOCALAPPDATA%\Antigravity Hub\Logs\injector.log`

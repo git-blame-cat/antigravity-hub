@@ -52,7 +52,7 @@ export async function createMacDmg({ appPath, dmgPath, run = execFileSync, log =
       [
         'create',
         '-volname',
-        'Antigravity Quota Injector',
+        'Antigravity Hub',
         '-srcfolder',
         stagingDir,
         '-fs',

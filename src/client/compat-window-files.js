@@ -1350,7 +1350,7 @@ export function openKeySettingsModal() {
           <input type="text" class="aq-ks-input" data-aq-ks-endpoint="1" autocomplete="off" spellcheck="false" placeholder="默认智谱官方接口" value="${escapeHtml(aiCfg.endpoint || '')}" />
         </div>
       </div>
-      <div class="aq-ks-note">密钥仅以 600 权限保存在本机 ~/.gemini/antigravity/quota-injector/config.json，不进入 Git 仓库。</div>
+      <div class="aq-ks-note">密钥仅以 600 权限保存在本机 ~/.gemini/antigravity/antigravity-hub/config.json，不进入 Git 仓库。</div>
       <div class="aq-ks-err" data-aq-ks-err="1" hidden></div>
       <div class="aq-ks-ftr">
         <div class="aq-ks-ftr-right">

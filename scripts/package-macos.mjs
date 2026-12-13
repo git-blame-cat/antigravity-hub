@@ -9,17 +9,17 @@ const options = parseOptions(process.argv.slice(2));
 const root = resolve(import.meta.dirname, '..');
 const packageJson = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'));
 const releaseDir = resolve(options.outputDir);
-const appPath = resolve(releaseDir, 'Antigravity Quota Injector.app');
+const appPath = resolve(releaseDir, 'Antigravity Hub.app');
 const contents = resolve(appPath, 'Contents');
-const executable = resolve(contents, 'MacOS', 'Antigravity Quota Injector');
+const executable = resolve(contents, 'MacOS', 'Antigravity Hub');
 const resources = resolve(contents, 'Resources');
-const worker = resolve(resources, 'Antigravity Quota Injector Worker');
+const worker = resolve(resources, 'Antigravity Hub Worker');
 const launcherSource = resolve(root, 'src', 'macos-launcher.swift');
 const swiftArchitecture = options.architecture === 'x64' ? 'x86_64' : 'arm64';
 const inputExecutable = resolve(options.inputExecutable);
 const dmgPath = resolve(
   releaseDir,
-  `Antigravity-Quota-Injector-${packageJson.version}-macos-${options.architecture}.dmg`
+  `Antigravity-Hub-${packageJson.version}-macos-${options.architecture}.dmg`
 );
 
 assertArchitecture(inputExecutable, swiftArchitecture);
@@ -127,12 +127,12 @@ function infoPlist(version) {
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
-  <key>CFBundleExecutable</key><string>Antigravity Quota Injector</string>
+  <key>CFBundleExecutable</key><string>Antigravity Hub</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
-  <key>CFBundleIdentifier</key><string>com.git-blame-cat.antigravity-quota-injector</string>
+  <key>CFBundleIdentifier</key><string>com.git-blame-cat.antigravity-hub</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleName</key><string>Antigravity Quota Injector</string>
-  <key>CFBundleDisplayName</key><string>Antigravity Quota Injector</string>
+  <key>CFBundleName</key><string>Antigravity Hub</string>
+  <key>CFBundleDisplayName</key><string>Antigravity Hub</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${version}</string>
   <key>CFBundleVersion</key><string>${version}</string>

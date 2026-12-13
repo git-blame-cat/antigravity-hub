@@ -76,7 +76,7 @@ export async function downloadUpdate(
   try {
     armIdleTimer();
     response = await fetchImpl(asset.url, {
-      headers: { 'User-Agent': 'antigravity-quota-injector' },
+      headers: { 'User-Agent': 'antigravity-hub' },
       signal: controller.signal,
     });
     if (!response.ok) {

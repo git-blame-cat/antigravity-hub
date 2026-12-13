@@ -25,7 +25,7 @@ cd "$SCRIPT_DIR"
 source "$SCRIPT_DIR/scripts/macos-dev-environment.sh"
 
 export ANTIGRAVITY_QUOTA_DEV_EXTERNAL_START=1
-LOG_DIR="$HOME/Library/Logs/Antigravity Quota Injector"
+LOG_DIR="$HOME/Library/Logs/Antigravity Hub"
 mkdir -p "$LOG_DIR"
 STARTUP_LOG="$(mktemp "$LOG_DIR/dev-launch-XXXXXXXX")"
 RUNTIME_LOG="$LOG_DIR/injector.log"
@@ -34,7 +34,7 @@ touch "$RUNTIME_LOG"
 node "$SCRIPT_DIR/scripts/macos-dev-console-owner.mjs" "$LOG_DIR" &
 console_owner_pid=$!
 
-echo "Starting Antigravity Quota Injector development version..."
+echo "Starting Antigravity Hub development version..."
 echo "Startup log: $STARTUP_LOG"
 echo "Runtime log: $RUNTIME_LOG"
 echo "This window stays open while the injector runs. Closing it only stops log viewing."

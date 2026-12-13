@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
-export const MACOS_BUNDLE_ID = 'com.git-blame-cat.antigravity-quota-injector';
+export const MACOS_BUNDLE_ID = 'com.git-blame-cat.antigravity-hub';
 
 export function cleanUpdateEnvironment(environment = process.env) {
   return Object.fromEntries(
@@ -25,7 +25,7 @@ export function resolveInstalledAppPath({
 } = {}) {
   if (!execPath) return null;
   if (platform === 'darwin') {
-    // Expected layout: <App>.app/Contents/Resources/Antigravity Quota Injector Worker
+    // Expected layout: <App>.app/Contents/Resources/Antigravity Hub Worker
     const bundlePath = path.posix.resolve(execPath, '..', '..', '..');
     if (!bundlePath.endsWith('.app')) return null;
     const plistPath = path.posix.join(bundlePath, 'Contents', 'Info.plist');
@@ -42,7 +42,7 @@ export function resolveInstalledAppPath({
   if (platform === 'win32') {
     const installDir = path.win32.dirname(execPath);
     const exeName = path.win32.basename(execPath).toLowerCase();
-    if (exeName !== 'antigravity quota injector.exe') return null;
+    if (exeName !== 'antigravity hub.exe') return null;
     return existsSyncFn(execPath) ? installDir : null;
   }
 
@@ -64,8 +64,8 @@ export async function verifyMacBundle(bundle, asset, { execImpl = execFileAsync,
   await execImpl('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle], { signal });
 
   for (const binPath of [
-    path.posix.join(bundle, 'Contents', 'MacOS', 'Antigravity Quota Injector'),
-    path.posix.join(bundle, 'Contents', 'Resources', 'Antigravity Quota Injector Worker'),
+    path.posix.join(bundle, 'Contents', 'MacOS', 'Antigravity Hub'),
+    path.posix.join(bundle, 'Contents', 'Resources', 'Antigravity Hub Worker'),
   ]) {
     const archs = (await execImpl('/usr/bin/lipo', ['-archs', binPath], { signal })).stdout
       .trim()
@@ -135,7 +135,7 @@ export async function prepareUpdateArtifact({
         { signal }
       );
       attached = true;
-      const bundle = path.posix.join(mount, 'Antigravity Quota Injector.app');
+      const bundle = path.posix.join(mount, 'Antigravity Hub.app');
       await verifyMacBundle(bundle, asset, { execImpl, signal });
       await execImpl('/usr/bin/ditto', [bundle, stage], { signal });
       await verifyMacBundle(stage, asset, { execImpl, signal });
@@ -273,7 +273,7 @@ export async function applySelfUpdateAndRelaunch({
     const helperPath = path.join(updatesDir, 'apply-update.ps1');
     const launcherVbsPath = path.join(updatesDir, 'apply-update.vbs');
     const logPath = path.join(updatesDir, 'updater.log');
-    const mainExe = path.win32.join(installedApp, 'Antigravity Quota Injector.exe');
+    const mainExe = path.win32.join(installedApp, 'Antigravity Hub.exe');
     await writeFile(helperPath, buildWindowsUpdateHelperScript(), 'utf8');
     await writeFile(
       launcherVbsPath,

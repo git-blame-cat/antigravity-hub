@@ -22,13 +22,13 @@ export function getDefaultAppDataDir({
   homedir = os.homedir(),
 } = {}) {
   if (platform === 'darwin') {
-    return path.join(homedir, 'Library', 'Application Support', 'Antigravity Quota Injector');
+    return path.join(homedir, 'Library', 'Application Support', 'Antigravity Hub');
   }
   if (platform === 'win32') {
     const localAppData = env?.LOCALAPPDATA || path.win32.join(homedir, 'AppData', 'Local');
-    return path.win32.join(localAppData, 'Antigravity Quota Injector');
+    return path.win32.join(localAppData, 'Antigravity Hub');
   }
-  return path.join(homedir, '.gemini', 'antigravity', 'quota-injector');
+  return path.join(homedir, '.gemini', 'antigravity', 'antigravity-hub');
 }
 
 export function openExternalUrl(url, platform = process.platform) {

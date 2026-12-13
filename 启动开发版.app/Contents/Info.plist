@@ -4,7 +4,7 @@
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
   <key>CFBundleExecutable</key><string>启动开发版</string>
-  <key>CFBundleIdentifier</key><string>com.git-blame-cat.antigravity-quota-injector.dev</string>
+  <key>CFBundleIdentifier</key><string>com.git-blame-cat.antigravity-hub.dev</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>启动开发版</string>
   <key>CFBundleDisplayName</key><string>启动开发版</string>

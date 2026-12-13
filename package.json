@@ -1,12 +1,12 @@
 {
-  "name": "antigravity-quota-injector",
-  "version": "0.1.240",
+  "name": "antigravity-hub",
+  "version": "0.1.241",
   "private": true,
   "type": "module",
   "description": "Lightweight CDP injector displaying per-turn token metrics, context usage and quota indicator in Antigravity.",
   "repository": {
     "type": "git",
-    "url": "https://github.com/git-blame-cat/antigravity-quota-injector.git"
+    "url": "https://github.com/git-blame-cat/antigravity-hub.git"
   },
   "scripts": {
     "launch": "node src/launcher.mjs --explicit-start",

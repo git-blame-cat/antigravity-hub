@@ -348,6 +348,8 @@ function isLikelyInjectorOwner(owner) {
     .join(' ')
     .toLowerCase();
   return (
+    identity.includes('antigravity hub') ||
+    identity.includes('antigravity-hub') ||
     identity.includes('antigravity quota injector') ||
     identity.includes('antigravity-quota-injector') ||
     /src[\\/](?:launcher|cli)\.mjs/.test(identity)

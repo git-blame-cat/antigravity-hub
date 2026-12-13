@@ -16,6 +16,7 @@ import { createDaemonWindowManager } from './daemon-windows.mjs';
 import {
   getAppDataPaths,
   maskSecretKey,
+  migrateLegacyStateDir,
   readAssetText,
   readPackageVersion,
   readUserConfig,
@@ -36,6 +37,7 @@ export {
   fetchCdpTargets,
   getAppDataPaths,
   maskSecretKey,
+  migrateLegacyStateDir,
   readAssetText,
   readDebugPort,
   readPackageVersion,
@@ -172,6 +174,7 @@ export async function runDaemon({
   log = console.log,
 } = {}) {
   const paths = getAppDataPaths(channel);
+  migrateLegacyStateDir(paths);
   fs.mkdirSync(paths.stateDir, { recursive: true });
   const pidFile = path.join(paths.stateDir, `daemon-${channel}.pid`);
 
@@ -1964,7 +1967,7 @@ export async function runDaemon({
       switchInFlight: effectiveSwitchInFlight,
     });
     if (decision.shouldExit) {
-      log(`[antigravity-quota-injector] exiting (${decision.reason})`);
+      log(`[antigravity-hub] exiting (${decision.reason})`);
       return true;
     }
     return false;
@@ -1981,7 +1984,7 @@ export async function runDaemon({
   }
 
   const handleExitSignal = (signal) => {
-    log(`[antigravity-quota-injector] exiting (${signal})`);
+    log(`[antigravity-hub] exiting (${signal})`);
     cleanupState();
     process.exit(0);
   };
@@ -1990,7 +1993,7 @@ export async function runDaemon({
   // Ignore terminal/parent-session SIGHUP so closing a host terminal or restarting Antigravity
   // during an account switch never terminates the daemon mid-flight.
   const onSigHup = () => {
-    log('[antigravity-quota-injector] ignoring SIGHUP to stay alive across host restarts');
+    log('[antigravity-hub] ignoring SIGHUP to stay alive across host restarts');
   };
 
   process.on('SIGINT', onSigInt);
