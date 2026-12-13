@@ -6,6 +6,7 @@ import vm from 'node:vm';
 
 import { buildSync as esbuildSync } from 'esbuild';
 import { buildClientScript } from '../src/daemon.mjs';
+import { runAccountsRegressionTests } from './test-accounts.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 
@@ -281,5 +282,8 @@ assertNoUndeclaredGlobals('Client bundle (src/client/index.js)', {
   format: 'iife',
   loader: { '.css': 'text' },
 });
+
+// 5. Run isolated mock-credential regression tests for dual-slot auth & post-switch email guard
+await runAccountsRegressionTests();
 
 console.log(`check ok: v${pkg.version}, ${srcFiles.length} src files, bundle ${bundle.version}`);

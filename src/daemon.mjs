@@ -161,6 +161,38 @@ export async function stopRunningDaemon(channel = 'stable') {
   return stopped;
 }
 
+/**
+ * 根据 GetUserStatus 返回的真实登录邮箱判定切号守卫状态，避免仅凭进入工作台误判成功。
+ */
+export function evaluatePostSwitchEmailCheck({
+  expectedEmail = '',
+  observedEmail = '',
+  mismatchObservedAt = 0,
+  now = Date.now(),
+  confirmDelayMs = 2_500,
+} = {}) {
+  const expected = String(expectedEmail || '').trim();
+  const observed = String(observedEmail || '').trim();
+  if (!expected) {
+    return { status: 'matched', mismatchObservedAt: 0, reason: '' };
+  }
+  if (!observed) {
+    return { status: 'pending', mismatchObservedAt: 0, reason: '' };
+  }
+  if (observed.toLowerCase() === expected.toLowerCase()) {
+    return { status: 'matched', mismatchObservedAt: 0, reason: '' };
+  }
+  const firstAt = mismatchObservedAt > 0 ? mismatchObservedAt : now;
+  if (now - firstAt < confirmDelayMs) {
+    return { status: 'mismatch_pending', mismatchObservedAt: firstAt, reason: '' };
+  }
+  return {
+    status: 'mismatch',
+    mismatchObservedAt: firstAt,
+    reason: `切换账号未生效：目标为 ${expected}，当前实际登录为 ${observed}`,
+  };
+}
+
 export async function runDaemon({
   once = false,
   channel = 'stable',
@@ -264,6 +296,9 @@ export async function runDaemon({
       startedAt: Date.now(),
       unauthObservedAt: 0,
       lastProbeAt: 0,
+      lastUserProbeAt: 0,
+      mismatchObservedAt: 0,
+      lastObservedEmail: '',
       lastAuthValid: null,
       lastAuthReason: '',
       lastFailureKey: '',
@@ -1707,6 +1742,34 @@ export async function runDaemon({
     return { liveCount: liveIds.size, attachedCount: attached.size };
   };
 
+  const finishPostSwitchEmailMismatch = async (guard, reason) => {
+    guard.handling = true;
+    logAuthGuardDiagnostics(guard, reason);
+    if (postSwitchAuthGuard === guard) {
+      postSwitchAuthGuard = null;
+    }
+    // 邮箱不匹配时明确报错并停止，严禁触发自动重启循环
+    if (guard.mode === 'batch-step' && batchStore.getRaw().active) {
+      await failCurrentBatchStep(reason);
+      return;
+    }
+    if (guard.fromBatchReturn && batchStore.getRaw().active) {
+      await finishBatchReturnVerification({ failedReturnError: reason });
+      return;
+    }
+    if (guard.originFailedEmail) {
+      sendSystemNotification({
+        title: 'Antigravity 账号切换未生效',
+        message: reason,
+      });
+    }
+    await pushAccountsToAllSessions({
+      activeEmail: guard.lastObservedEmail,
+      busy: false,
+      error: reason,
+    });
+  };
+
   const evaluatePostSwitchAuthGuard = async (mainAuthSamples = []) => {
     const guard = postSwitchAuthGuard;
     if (!guard || guard.handling || stopping || switchInFlight || externalRestartInFlight || attachingPromises.size > 0) {
@@ -1716,6 +1779,16 @@ export async function runDaemon({
     const now = Date.now();
     // 兜底总上限：若窗口长期既未进工作台也未进入登录页，释放守卫避免长期停留在 350ms 轮询
     if (now - guard.startedAt >= 35_000) {
+      const mismatchReason =
+        guard.targetEmail &&
+        guard.lastObservedEmail &&
+        guard.lastObservedEmail.toLowerCase() !== guard.targetEmail.toLowerCase()
+          ? `切换账号未生效：目标为 ${guard.targetEmail}，当前实际登录为 ${guard.lastObservedEmail}`
+          : '';
+      if (mismatchReason) {
+        await finishPostSwitchEmailMismatch(guard, mismatchReason);
+        return;
+      }
       if (postSwitchAuthGuard === guard) {
         postSwitchAuthGuard = null;
       }
@@ -1731,7 +1804,69 @@ export async function runDaemon({
     const samples = Array.isArray(mainAuthSamples) ? mainAuthSamples : [];
     if (samples.length === 0) return;
 
-    if (samples.some((p) => p.wb && !p.ob && !p.ua)) {
+    const wbSample = samples.find((p) => p.wb && !p.ob && !p.ua);
+    if (wbSample) {
+      if (guard.targetEmail) {
+        // 通过 GetUserStatus 核验真实登录邮箱，防止切号未生效时仅凭进入工作台误判成功
+        if (now - guard.lastUserProbeAt >= 1_200) {
+          guard.lastUserProbeAt = now;
+          const userProbeExpr = `(async () => {
+            const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+            const timer = ctrl ? setTimeout(() => ctrl.abort(), 4000) : null;
+            try {
+              const csrf = String(window.__APP_CONFIG__?.csrfToken || localStorage.getItem('agy_session_csrf_token') || '').trim();
+              const res = await fetch('/exa.language_server_pb.LanguageServerService/GetUserStatus', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(csrf ? { 'x-codeium-csrf-token': csrf } : {}),
+                },
+                body: '{}',
+                ...(ctrl ? { signal: ctrl.signal } : {}),
+              });
+              if (!res.ok) return { email: '' };
+              const json = await res.json().catch(() => null);
+              const us = json?.userStatus || json?.response?.userStatus || json;
+              return { email: String(us?.email || '').trim() };
+            } catch {
+              return { email: '' };
+            } finally {
+              if (timer) clearTimeout(timer);
+            }
+          })()`;
+          const userProbeRes = await wbSample.session.client
+            .send('Runtime.evaluate', {
+              expression: userProbeExpr,
+              awaitPromise: true,
+              returnByValue: true,
+            })
+            .catch(() => null);
+          if (postSwitchAuthGuard !== guard || guard.handling || stopping || switchInFlight || externalRestartInFlight) {
+            return;
+          }
+          const probedEmail = String(userProbeRes?.result?.result?.value?.email || '').trim();
+          if (probedEmail) {
+            guard.lastObservedEmail = probedEmail;
+            wbSample.session.activeEmail = probedEmail;
+          }
+        }
+
+        const emailCheck = evaluatePostSwitchEmailCheck({
+          expectedEmail: guard.targetEmail,
+          observedEmail: guard.lastObservedEmail,
+          mismatchObservedAt: guard.mismatchObservedAt,
+          now: Date.now(),
+        });
+        guard.mismatchObservedAt = emailCheck.mismatchObservedAt;
+        if (emailCheck.status === 'pending' || emailCheck.status === 'mismatch_pending') {
+          return;
+        }
+        if (emailCheck.status === 'mismatch') {
+          await finishPostSwitchEmailMismatch(guard, emailCheck.reason);
+          return;
+        }
+      }
+
       const targetIdOrEmail = guard.targetEmail || guard.targetAccountId;
       try {
         markAccountAuthStatus({

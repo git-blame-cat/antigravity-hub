@@ -823,27 +823,30 @@ export function readNativeSidebarProjectIndex(sidebar) {
     }
     const projectByCid = new Map();
     const standaloneCids = new Set();
+    let currentSectionId = '';
     let currentSectionHeaderLabel = '';
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       if (it?.type === 'header' && typeof it.id === 'string') {
         const gid = it.id.startsWith('header-') ? it.id.slice(7) : it.id;
+        currentSectionId = gid;
         currentSectionHeaderLabel = isNonProjectSectionId(gid) ? '' : String(it.label || '').trim();
         continue;
       }
       if (it?.type !== 'row' || !it.cascadeId) continue;
       const cidLower = String(it.cascadeId).trim().toLowerCase();
       const gid = String(it.groupId || it.folderId || '').trim();
-      if (gid === 'standalone') {
-        standaloneCids.add(cidLower);
+      // 仅当会话明确属于 standalone 分区时才标为无项目；按状态/全部/置顶等非项目分组不得覆盖 Redux 项目归属
+      if (gid === 'standalone' || (!gid && currentSectionId === 'standalone')) {
+        if (!projectByCid.has(cidLower)) {
+          standaloneCids.add(cidLower);
+        }
       } else if (gid && headerLabelByGroup.has(gid)) {
         projectByCid.set(cidLower, headerLabelByGroup.get(gid));
         standaloneCids.delete(cidLower);
       } else if (!isNonProjectSectionId(gid) && currentSectionHeaderLabel) {
         projectByCid.set(cidLower, currentSectionHeaderLabel);
         standaloneCids.delete(cidLower);
-      } else if (!projectByCid.has(cidLower)) {
-        standaloneCids.add(cidLower);
       }
     }
     const next = { hasFiberItems: true, projectByCid, standaloneCids };

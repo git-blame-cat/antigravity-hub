@@ -21,6 +21,7 @@ import {
 
 const KEYCHAIN_SERVICE = 'gemini';
 const KEYCHAIN_ACCOUNT = 'antigravity';
+const UNIFIED_ACCOUNT = 'antigravity-unified';
 const VSCDB_AUTH_KEYS = [
   'antigravityUnifiedStateSync.oauthToken',
   'antigravityUnifiedStateSync.userStatus',
@@ -290,6 +291,66 @@ export function deleteKeychainSecret({
   return true;
 }
 
+function encodeWinCredSecretBase64(secret) {
+  let rawSecret = secret;
+  const b64Prefix = 'go-keyring-base64:';
+  if (rawSecret.startsWith(b64Prefix)) {
+    try {
+      rawSecret = Buffer.from(rawSecret.slice(b64Prefix.length), 'base64').toString('utf8');
+    } catch {}
+  }
+  return Buffer.from(rawSecret, 'utf8').toString('base64');
+}
+
+function readWinCredPair({ service = KEYCHAIN_SERVICE, execFileSyncFn = execFileSync } = {}) {
+  const legacyTarget = `${service}:${KEYCHAIN_ACCOUNT}`;
+  const unifiedTarget = `${service}:${UNIFIED_ACCOUNT}`;
+  try {
+    const out = runWinCredPowerShell(
+      [
+        '$r = [ordered]@{}',
+        `$r['legacy'] = [AqWinCred]::ReadBase64('${escapePowerShellSingleQuoted(legacyTarget)}')`,
+        `$r['unified'] = [AqWinCred]::ReadBase64('${escapePowerShellSingleQuoted(unifiedTarget)}')`,
+        'Write-Output ($r | ConvertTo-Json -Compress)',
+      ],
+      execFileSyncFn
+    );
+    const parsed = JSON.parse(String(out || '{}').trim() || '{}');
+    const decode = (b64) =>
+      b64 ? Buffer.from(String(b64), 'base64').toString('utf8').replace(/[\r\n]+$/, '') : '';
+    return {
+      legacy: decode(parsed?.legacy),
+      unified: decode(parsed?.unified),
+    };
+  } catch {
+    throw new Error('读取系统凭据管理器登录凭据失败');
+  }
+}
+
+function applyWinCredBatch(ops, { service = KEYCHAIN_SERVICE, execFileSyncFn = execFileSync } = {}) {
+  const lines = [];
+  for (const item of ops) {
+    const target = `${service}:${item.account}`;
+    if (item.op === 'write') {
+      if (!item.secret || typeof item.secret !== 'string') {
+        throw new Error('无效的账号凭据快照');
+      }
+      const base64Payload = encodeWinCredSecretBase64(item.secret);
+      lines.push(
+        `[AqWinCred]::WriteBase64('${escapePowerShellSingleQuoted(target)}', '${escapePowerShellSingleQuoted(item.account)}', '${base64Payload}')`
+      );
+    } else if (item.op === 'delete') {
+      lines.push(`[void][AqWinCred]::Delete('${escapePowerShellSingleQuoted(target)}')`);
+    }
+  }
+  if (lines.length === 0) return;
+  try {
+    runWinCredPowerShell(lines, execFileSyncFn);
+  } catch {
+    throw new Error('更新系统凭据管理器登录凭据失败');
+  }
+}
+
 export function writeKeychainSecret(
   secret,
   {
@@ -304,14 +365,7 @@ export function writeKeychainSecret(
   }
   if (platform === 'win32') {
     const target = `${service}:${account}`;
-    let rawSecret = secret;
-    const b64Prefix = 'go-keyring-base64:';
-    if (rawSecret.startsWith(b64Prefix)) {
-      try {
-        rawSecret = Buffer.from(rawSecret.slice(b64Prefix.length), 'base64').toString('utf8');
-      } catch {}
-    }
-    const base64Payload = Buffer.from(rawSecret, 'utf8').toString('base64');
+    const base64Payload = encodeWinCredSecretBase64(secret);
     try {
       runWinCredPowerShell(
         [
@@ -354,13 +408,14 @@ export function writeKeychainSecret(
   }
 }
 
-export function readAccountsStore(accountsFile) {
+export function readAccountsStore(accountsFile, { strict = false } = {}) {
   try {
     if (!fs.existsSync(accountsFile)) return { version: 1, accounts: [] };
     const parsed = JSON.parse(fs.readFileSync(accountsFile, 'utf8'));
-    if (!Array.isArray(parsed?.accounts)) return { version: 1, accounts: [] };
+    if (!Array.isArray(parsed?.accounts)) throw new Error('账号列表格式错误');
     return { version: 1, accounts: parsed.accounts };
   } catch {
+    if (strict) throw new Error('无法读取已有账号快照，已取消保存以免覆盖');
     return { version: 1, accounts: [] };
   }
 }
@@ -618,11 +673,47 @@ function clearVscdbAuth(appSupportDir) {
   } catch {}
 }
 
+export function getDefaultUnifiedSessionFlagPath(homeDir = os.homedir()) {
+  return path.join(homeDir, '.gemini', `${UNIFIED_ACCOUNT}-session`);
+}
+
+function hasUnifiedSessionFlag(flagPath) {
+  try {
+    return Boolean(flagPath && fs.existsSync(flagPath));
+  } catch {
+    return false;
+  }
+}
+
+function writeUnifiedSessionFlag(flagPath) {
+  if (!flagPath) return;
+  atomicWriteFile(flagPath, '', 0o600);
+}
+
+function removeUnifiedSessionFlag(flagPath) {
+  if (!flagPath) return;
+  try {
+    fs.unlinkSync(flagPath);
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+}
+
 export function clearCurrentAccountAuth({
   appSupportDir,
   deleteSecretFn = deleteKeychainSecret,
+  unifiedFlagPath = getDefaultUnifiedSessionFlagPath(),
 }) {
-  deleteSecretFn();
+  if (process.platform === 'win32' && deleteSecretFn === deleteKeychainSecret) {
+    applyWinCredBatch([
+      { op: 'delete', account: KEYCHAIN_ACCOUNT },
+      { op: 'delete', account: UNIFIED_ACCOUNT },
+    ]);
+  } else {
+    deleteSecretFn({ account: KEYCHAIN_ACCOUNT });
+    deleteSecretFn({ account: UNIFIED_ACCOUNT });
+  }
+  removeUnifiedSessionFlag(unifiedFlagPath);
   const scopePath = path.join(appSupportDir, 'credential-user-scope');
   try {
     if (fs.existsSync(scopePath)) {
@@ -651,62 +742,145 @@ export function readLastLoginEmail(appSupportDir) {
   return resolveEmailFromAppStorage(readAppStorageAuth(appSupportDir));
 }
 
+function belongsToAccount(meta, email) {
+  return Boolean(meta?.usable && (!meta.email || meta.email.toLowerCase() === email.toLowerCase()));
+}
+
+function resolveUsableAccountSecrets(entry) {
+  const email = String(entry?.email || '').trim();
+  if (!email) return { legacy: '', unified: '' };
+  const legacy = typeof entry?.keychainSecret === 'string' ? entry.keychainSecret : '';
+  const unified = typeof entry?.unifiedKeychainSecret === 'string' ? entry.unifiedKeychainSecret : '';
+  return {
+    legacy: legacy && belongsToAccount(parseKeychainSecretMetadata(legacy), email) ? legacy : '',
+    unified: unified && belongsToAccount(parseKeychainSecretMetadata(unified), email) ? unified : '',
+  };
+}
+
+export function hasUsableSnapshot(entry) {
+  const { legacy, unified } = resolveUsableAccountSecrets(entry);
+  return Boolean(legacy || unified);
+}
+
+// 历史快照或跨槽位状态下，app_storage.json 可能记录了另一个账号的登录邮箱
+function hasForeignLogin(auth, email) {
+  const norm = String(email || '').trim().toLowerCase();
+  if (!norm || !auth || typeof auth !== 'object') return false;
+  for (const key of APP_STORAGE_AUTH_KEYS) {
+    if (!key.endsWith('Username')) continue;
+    const stored = resolveEmailFromAppStorage({ [key]: auth[key] });
+    if (stored && stored.toLowerCase() !== norm) return true;
+  }
+  return false;
+}
+
+function readAccountSecrets(readSecretFn) {
+  if (process.platform === 'win32' && readSecretFn === readKeychainSecret) {
+    return readWinCredPair();
+  }
+  return {
+    legacy: readSecretFn({ account: KEYCHAIN_ACCOUNT }) || '',
+    unified: readSecretFn({ account: UNIFIED_ACCOUNT }) || '',
+  };
+}
+
 export function snapshotCurrentAccount({
   accountsFile,
   appSupportDir,
   profile = {},
   quota = null,
   readSecretFn = readKeychainSecret,
+  unifiedFlagPath = getDefaultUnifiedSessionFlagPath(),
+  allowSignedOut = false,
 }) {
-  const keychainSecret = readSecretFn();
-  const secretMeta = parseKeychainSecretMetadata(keychainSecret);
-  if (!keychainSecret || !secretMeta.usable) {
+  const { legacy, unified } = readAccountSecrets(readSecretFn);
+  const legacyMeta = parseKeychainSecretMetadata(legacy);
+  const unifiedMeta = parseKeychainSecretMetadata(unified);
+  const legacyUsable = Boolean(legacy && legacyMeta.usable);
+  const unifiedUsable = Boolean(unified && unifiedMeta.usable);
+  const profileEmail = String(profile?.email || '').trim();
+
+  if (allowSignedOut && !legacyUsable && !unifiedUsable && !profileEmail) {
+    return null;
+  }
+  if (!legacyUsable && !unifiedUsable) {
     throw new Error('未检测到当前账号的本地登录凭据，请重新登录后再试');
   }
+
+  // 对齐 Antigravity 2.40.0 slottedTokenStorage：标记文件存在时优先以 unified 槽位作为当前激活槽位
+  const unifiedSlotActive = hasUnifiedSessionFlag(unifiedFlagPath) && unifiedUsable;
+  const primarySlotEmail = unifiedSlotActive ? unifiedMeta.email : legacyUsable ? legacyMeta.email : unifiedMeta.email;
+  const secondarySlotEmail = unifiedSlotActive ? legacyMeta.email : unifiedMeta.email;
   const appStorageAuth = readAppStorageAuth(appSupportDir);
   const email = String(
-    secretMeta.email || profile?.email || resolveEmailFromAppStorage(appStorageAuth) || ''
+    profileEmail || primarySlotEmail || secondarySlotEmail || resolveEmailFromAppStorage(appStorageAuth) || ''
   ).trim();
   if (!email) {
     throw new Error('未获取到当前登录邮箱');
   }
 
-  const profileMatchesEmail =
-    !profile?.email || String(profile.email).trim().toLowerCase() === email.toLowerCase();
+  const unifiedMatchesActive = unifiedUsable && belongsToAccount(unifiedMeta, email);
+  const legacyMatchesActive = legacyUsable && belongsToAccount(legacyMeta, email);
+  if (!unifiedMatchesActive && !legacyMatchesActive) {
+    throw new Error('当前登录账号与系统凭据不一致，已取消保存，请等待登录完成后重试');
+  }
+
+  const store = readAccountsStore(accountsFile, { strict: true });
+  const now = new Date().toISOString();
+
+  // 两套凭据可能分属不同账号，分别按各自真实邮箱落盘，且不覆盖另一槽位已有有效凭据；
+  // 非激活槽位若不带 id_token_email 无法证实归属当前账号，直接跳过避免串存
+  const slotEntries = [
+    ['keychainSecret', legacy, legacyMeta, legacyUsable, !unifiedSlotActive],
+    ['unifiedKeychainSecret', unified, unifiedMeta, unifiedUsable, unifiedSlotActive],
+  ];
+  const bothAnonymous = legacyUsable && unifiedUsable && !legacyMeta.email && !unifiedMeta.email;
+  for (const [field, secret, meta, usable, isActiveSlot] of slotEntries) {
+    if (!usable) continue;
+    if (!meta.email && !isActiveSlot && !bothAnonymous) continue;
+    const ownerEmail = meta.email || email;
+    const ownerId = normalizeAccountId(ownerEmail, secret);
+    let account = store.accounts.find(
+      (a) => a.id?.toLowerCase() === ownerId || String(a.email || '').toLowerCase() === ownerEmail.toLowerCase()
+    );
+    if (!account) {
+      account = { id: ownerId, email: ownerEmail, savedAt: now };
+      store.accounts.push(account);
+    }
+    account[field] = secret;
+  }
+
+  const activeId = normalizeAccountId(email, unifiedMatchesActive ? unified : legacy);
+  const activeIdx = store.accounts.findIndex(
+    (a) => a.id?.toLowerCase() === activeId || String(a.email || '').toLowerCase() === email.toLowerCase()
+  );
+  const prev = activeIdx >= 0 ? store.accounts[activeIdx] : null;
+  const foreignLogin = hasForeignLogin(appStorageAuth, email);
 
   let credentialUserScope = '';
   const scopePath = path.join(appSupportDir, 'credential-user-scope');
-  if (fs.existsSync(scopePath)) {
+  if (!foreignLogin && fs.existsSync(scopePath)) {
     credentialUserScope = fs.readFileSync(scopePath, 'utf8').trim();
   }
 
-  const vscdbAuth = readVscdbAuth(appSupportDir);
-  const id = normalizeAccountId(email, keychainSecret);
-  const store = readAccountsStore(accountsFile);
-  const idx = store.accounts.findIndex(
-    (a) => a.id === id || String(a.email || '').toLowerCase() === email.toLowerCase()
-  );
-  const prev = idx >= 0 ? store.accounts[idx] : null;
-  const quotaSnapshot =
-    (profileMatchesEmail ? sanitizeQuotaSnapshot(quota) : null) ||
-    sanitizeQuotaSnapshot(prev?.quotaSnapshot);
+  const vscdbAuth = foreignLogin ? {} : readVscdbAuth(appSupportDir);
+  const quotaSnapshot = sanitizeQuotaSnapshot(quota) || sanitizeQuotaSnapshot(prev?.quotaSnapshot);
   const entry = {
-    id,
+    ...prev,
+    id: activeId,
     email,
-    name: String((profileMatchesEmail ? profile?.name : '') || prev?.name || '').trim(),
-    planName: String((profileMatchesEmail ? profile?.planName : '') || prev?.planName || '').trim(),
-    savedAt: new Date().toISOString(),
-    keychainSecret,
+    name: String(profile?.name || prev?.name || '').trim(),
+    planName: String(profile?.planName || prev?.planName || '').trim(),
+    savedAt: now,
     credentialUserScope,
-    appStorageAuth,
+    appStorageAuth: foreignLogin ? {} : appStorageAuth,
     vscdbAuth,
     ...(quotaSnapshot ? { quotaSnapshot } : {}),
   };
 
-  if (idx >= 0) {
-    const nextEntry = { ...prev, ...entry };
-    delete nextEntry.authWarning;
-    store.accounts[idx] = nextEntry;
+  delete entry.authWarning;
+  if (activeIdx >= 0) {
+    store.accounts[activeIdx] = entry;
   } else {
     store.accounts.push(entry);
   }
@@ -764,7 +938,7 @@ export function selectFallbackAccount({
     if (!emailKey) continue;
     if ((idKey && excludeSet.has(idKey)) || excludeSet.has(emailKey)) continue;
     if (isAccountAuthCooldownActive(a, nowMs)) continue;
-    if (!a?.keychainSecret || !parseKeychainSecretMetadata(a.keychainSecret).usable) continue;
+    if (!hasUsableSnapshot(a)) continue;
 
     const paid = hasPaidSubscription(a);
     let prefIdx = -1;
@@ -877,20 +1051,107 @@ export function applyAccountSnapshot({
   accountId,
   accountsFile,
   appSupportDir,
+  readSecretFn = readKeychainSecret,
   writeSecretFn = writeKeychainSecret,
+  deleteSecretFn = deleteKeychainSecret,
+  unifiedFlagPath = getDefaultUnifiedSessionFlagPath(),
 }) {
   const targetId = String(accountId || '').trim().toLowerCase();
   const store = readAccountsStore(accountsFile);
   const target = store.accounts.find(
     (a) => a.id?.toLowerCase() === targetId || String(a.email || '').toLowerCase() === targetId
   );
-  if (!target || !target.keychainSecret || !parseKeychainSecretMetadata(target.keychainSecret).usable) {
+  const { legacy, unified } = resolveUsableAccountSecrets(target);
+  if (!legacy && !unified) {
     throw new Error('未找到目标账号的本地凭据快照');
   }
 
-  writeSecretFn(target.keychainSecret);
+  // 写入前记录原系统凭据与槽位标记，任一步骤失败时完整回滚
+  const prevState = {
+    legacy: '',
+    unified: '',
+    hasFlag: hasUnifiedSessionFlag(unifiedFlagPath),
+    captured: false,
+  };
+  try {
+    const currentSecrets = readAccountSecrets(readSecretFn);
+    prevState.legacy = currentSecrets.legacy;
+    prevState.unified = currentSecrets.unified;
+    prevState.captured = true;
+  } catch {}
+
+  const useWinBatch =
+    process.platform === 'win32' &&
+    writeSecretFn === writeKeychainSecret &&
+    deleteSecretFn === deleteKeychainSecret;
+
+  const applyCredentialOps = (ops) => {
+    if (useWinBatch) {
+      applyWinCredBatch(ops);
+      return;
+    }
+    for (const item of ops) {
+      if (item.op === 'write') {
+        writeSecretFn(item.secret, { account: item.account });
+      } else if (item.op === 'delete') {
+        deleteSecretFn({ account: item.account });
+      }
+    }
+  };
+
+  const rollbackCredentials = () => {
+    if (!prevState.captured) return;
+    const restoreOps = [
+      prevState.legacy
+        ? { op: 'write', account: KEYCHAIN_ACCOUNT, secret: prevState.legacy }
+        : { op: 'delete', account: KEYCHAIN_ACCOUNT },
+      prevState.unified
+        ? { op: 'write', account: UNIFIED_ACCOUNT, secret: prevState.unified }
+        : { op: 'delete', account: UNIFIED_ACCOUNT },
+    ];
+    if (useWinBatch) {
+      try {
+        applyWinCredBatch(restoreOps);
+      } catch {}
+    } else {
+      for (const item of restoreOps) {
+        try {
+          if (item.op === 'write') writeSecretFn(item.secret, { account: item.account });
+          else deleteSecretFn({ account: item.account });
+        } catch {}
+      }
+    }
+    try {
+      if (prevState.hasFlag) writeUnifiedSessionFlag(unifiedFlagPath);
+      else removeUnifiedSessionFlag(unifiedFlagPath);
+    } catch {}
+  };
+
+  // 严格按 Antigravity 2.40.0 slottedTokenStorage 语义还原槽位与标记文件，不伪造认证字段，不残留上一账号凭据
+  try {
+    if (unified) {
+      applyCredentialOps([
+        { op: 'write', account: UNIFIED_ACCOUNT, secret: unified },
+        legacy
+          ? { op: 'write', account: KEYCHAIN_ACCOUNT, secret: legacy }
+          : { op: 'delete', account: KEYCHAIN_ACCOUNT },
+      ]);
+      writeUnifiedSessionFlag(unifiedFlagPath);
+    } else {
+      applyCredentialOps([
+        { op: 'write', account: KEYCHAIN_ACCOUNT, secret: legacy },
+        { op: 'delete', account: UNIFIED_ACCOUNT },
+      ]);
+      removeUnifiedSessionFlag(unifiedFlagPath);
+    }
+  } catch (err) {
+    rollbackCredentials();
+    throw err;
+  }
+
+  const foreignLogin = hasForeignLogin(target.appStorageAuth, target.email);
   const scopePath = path.join(appSupportDir, 'credential-user-scope');
-  if (target.credentialUserScope) {
+  if (!foreignLogin && target.credentialUserScope) {
     atomicWriteFile(scopePath, target.credentialUserScope, 0o644);
   } else {
     try {
@@ -898,7 +1159,7 @@ export function applyAccountSnapshot({
     } catch {}
   }
   const appAuth =
-    target.appStorageAuth && Object.keys(target.appStorageAuth).length > 0
+    !foreignLogin && target.appStorageAuth && Object.keys(target.appStorageAuth).length > 0
       ? target.appStorageAuth
       : {
           'agy.onboarding.lastLoginUsername': target.email,
@@ -906,7 +1167,7 @@ export function applyAccountSnapshot({
           'jetski.onboarding.lastLoginUsername': target.email,
         };
   writeAppStorageAuth(appSupportDir, appAuth);
-  writeVscdbAuth(appSupportDir, target.vscdbAuth);
+  writeVscdbAuth(appSupportDir, foreignLogin ? {} : target.vscdbAuth);
   return target;
 }
 
@@ -1006,6 +1267,10 @@ export async function switchAccountWithRestart({
   currentProfile = null,
   currentQuota = null,
   platform = process.platform,
+  readSecretFn = readKeychainSecret,
+  writeSecretFn = writeKeychainSecret,
+  deleteSecretFn = deleteKeychainSecret,
+  unifiedFlagPath = getDefaultUnifiedSessionFlagPath(),
   quitFn = quitAndWaitAntigravity,
   launchFn = launchAntigravityApp,
   waitLaunchFn = waitForAntigravityLaunch,
@@ -1024,6 +1289,8 @@ export async function switchAccountWithRestart({
         appSupportDir,
         profile: currentProfile,
         quota: currentQuota,
+        readSecretFn,
+        unifiedFlagPath,
       });
     } catch {}
   }
@@ -1034,7 +1301,7 @@ export async function switchAccountWithRestart({
   const exists = store.accounts.find(
     (a) => a.id?.toLowerCase() === targetId || String(a.email || '').toLowerCase() === targetId
   );
-  if (!exists || !exists.keychainSecret || !parseKeychainSecretMetadata(exists.keychainSecret).usable) {
+  if (!hasUsableSnapshot(exists)) {
     throw new Error('目标账号快照不存在或已损坏');
   }
 
@@ -1066,7 +1333,15 @@ export async function switchAccountWithRestart({
     if (fs.existsSync(portFile)) fs.unlinkSync(portFile);
   } catch {}
 
-  const applied = applyAccountSnapshot({ accountId, accountsFile, appSupportDir });
+  const applied = applyAccountSnapshot({
+    accountId,
+    accountsFile,
+    appSupportDir,
+    readSecretFn,
+    writeSecretFn,
+    deleteSecretFn,
+    unifiedFlagPath,
+  });
   await new Promise((r) => setTimeout(r, 250));
   const relaunched = await relaunchAntigravityWithRetry({
     channel,
@@ -1093,6 +1368,7 @@ export async function prepareNewAccountWithRestart({
   platform = process.platform,
   readSecretFn = readKeychainSecret,
   deleteSecretFn = deleteKeychainSecret,
+  unifiedFlagPath = getDefaultUnifiedSessionFlagPath(),
   quitFn = quitAndWaitAntigravity,
   launchFn = launchAntigravityApp,
   waitLaunchFn = waitForAntigravityLaunch,
@@ -1103,16 +1379,16 @@ export async function prepareNewAccountWithRestart({
   }
   const stateDir = accountsFile ? path.dirname(accountsFile) : '';
 
-  let savedEntry = null;
-  try {
-    savedEntry = snapshotCurrentAccount({
-      accountsFile,
-      appSupportDir,
-      profile: currentProfile || {},
-      quota: currentQuota,
-      readSecretFn,
-    });
-  } catch {}
+  // 已登录状态下必须先完整保存当前账号凭据；保存失败时直接中止，禁止清除已有凭据
+  const savedEntry = snapshotCurrentAccount({
+    accountsFile,
+    appSupportDir,
+    profile: currentProfile || {},
+    quota: currentQuota,
+    readSecretFn,
+    unifiedFlagPath,
+    allowSignedOut: true,
+  });
 
   const exited = await quitFn({ channel });
   if (!exited) {
@@ -1127,7 +1403,7 @@ export async function prepareNewAccountWithRestart({
     if (fs.existsSync(portFile)) fs.unlinkSync(portFile);
   } catch {}
 
-  clearCurrentAccountAuth({ appSupportDir, deleteSecretFn });
+  clearCurrentAccountAuth({ appSupportDir, deleteSecretFn, unifiedFlagPath });
   await new Promise((r) => setTimeout(r, 250));
   const relaunched = await relaunchAntigravityWithRetry({
     channel,
