@@ -65,6 +65,59 @@ export function hideQuotaCapTooltip() {
   if (pop) pop.removeAttribute('data-visible');
 }
 
+function normalizeDisplaySegments(segments) {
+  if (!Array.isArray(segments) || segments.length === 0) return [];
+  const merged = [];
+  for (let i = 0; i < segments.length; i++) {
+    const s = segments[i];
+    if (!s || (s.kind !== 'clean' && s.kind !== 'bad')) continue;
+    const fromPct = Math.round((Number(s.from) || 0) * 100);
+    const toPct = Math.round((Number(s.to) || 0) * 100);
+    if (fromPct <= toPct) continue;
+    const prev = merged.length > 0 ? merged[merged.length - 1] : null;
+    if (prev && prev.kind === s.kind && prev.toPct === fromPct) {
+      prev.toPct = toPct;
+    } else {
+      merged.push({ kind: s.kind, fromPct, toPct });
+    }
+  }
+  return merged;
+}
+
+function buildPartialSegmentsTitle(segments, cleanDeltaFrac, badDeltaFrac) {
+  const segs = normalizeDisplaySegments(segments);
+  const cleanPct = Math.round((Number(cleanDeltaFrac) || 0) * 100);
+  const badPct = Math.round((Number(badDeltaFrac) || 0) * 100);
+  if (segs.length === 0) {
+    return `已剔除约 ${badPct}% 漏计断层，基于其余 ${cleanPct}% 干净区间推算`;
+  }
+  const cleanText = segs
+    .filter((s) => s.kind === 'clean')
+    .map((s) => `${s.fromPct}%→${s.toPct}%`)
+    .join('、');
+  const badText = segs
+    .filter((s) => s.kind === 'bad')
+    .map((s) => `${s.fromPct}%→${s.toPct}%`)
+    .join('、');
+  const parts = [];
+  if (cleanText) parts.push(`有效区间：${cleanText}（合计 ${cleanPct}%）`);
+  if (badText) parts.push(`剔除残缺：${badText}（合计 ${badPct}%）`);
+  return parts.join('；');
+}
+
+function renderPartialSegmentsHtml(segments, fallbackSpan) {
+  const segs = normalizeDisplaySegments(segments);
+  if (segs.length === 0) return escapeHtml(fallbackSpan);
+  const chips = segs
+    .map((s) =>
+      s.kind === 'bad'
+        ? `<span class="aq-us-seg-gap">缺${s.fromPct}%→${s.toPct}%</span>`
+        : `<span class="aq-us-seg-clean">${s.fromPct}%→${s.toPct}%</span>`
+    )
+    .join('');
+  return `<span class="aq-us-segs">${chips}</span>`;
+}
+
 function renderQuotaCapPopoverHtml(cap, poolLabel, winLabel) {
   const title = `${poolLabel} · ${winLabel} 满额`;
   if (!cap || cap.status === 'none') {
@@ -80,12 +133,13 @@ function renderQuotaCapPopoverHtml(cap, poolLabel, winLabel) {
       </div>
       ${usedRow ? `<div class="aq-qcap-pop-rows" style="margin-bottom:5px">${usedRow}</div>` : ''}
       <div class="aq-qcap-pop-note">周期内消耗 5h ≥10% / 周 ≥5% 自动推算满额，100%→0% 记为实测。</div>
-      <div class="aq-qcap-pop-foot">点击查看账户历史额度</div>
+      <div class="aq-qcap-pop-foot"><span></span><span class="aq-qcap-pop-cta">查看历史 ›</span></div>
     `;
   }
 
   const isActual = cap.status === 'actual';
   const isDrift = cap.source === 'drift-est';
+  const isPartial = !isActual && Boolean(cap.partialEst);
   const badgeCls = isDrift ? 'is-drift' : isActual ? 'is-actual' : 'is-est';
   const badgeText = isDrift
     ? '疑似调额'
@@ -93,34 +147,55 @@ function renderQuotaCapPopoverHtml(cap, poolLabel, winLabel) {
       ? '本周期实测'
       : isActual
         ? '最近实测'
-        : cap.source === 'current-est'
-          ? '本周期推算'
-          : '历史推算';
+        : isPartial
+          ? '残缺推算'
+          : cap.source === 'current-est'
+            ? '本周期推算'
+            : '历史推算';
+
+  // 统一展示周期进度分段条（左 100% → 右 0%）与顺序区间标签，5h 与周无论实测/推算/残缺格式完全一致
+  let segSectionHtml = '';
+  const segs = normalizeDisplaySegments(cap.segments);
+  if (segs.length > 0) {
+    const cleanBarCls = isActual ? 'aq-qcap-bar-clean is-actual' : 'aq-qcap-bar-clean';
+    const barParts = [];
+    let cursor = 100;
+    for (let i = 0; i < segs.length; i++) {
+      const s = segs[i];
+      if (s.fromPct < cursor) {
+        barParts.push(`<span class="aq-qcap-bar-idle" style="width:${cursor - s.fromPct}%"></span>`);
+      }
+      const w = Math.max(0, s.fromPct - s.toPct);
+      if (w > 0) {
+        const cls = s.kind === 'bad' ? 'aq-qcap-bar-gap' : cleanBarCls;
+        barParts.push(`<span class="${cls}" style="width:${w}%"></span>`);
+      }
+      cursor = s.toPct;
+    }
+    const isHistSource =
+      cap.source === 'last-actual' || cap.source === 'last-est' || cap.source === 'last-partial-est';
+    segSectionHtml = `
+      <div class="aq-qcap-pop-segwrap">
+        <div class="aq-qcap-pop-bar" aria-hidden="true">${barParts.join('')}</div>
+        <div class="aq-qcap-pop-segrow">
+          ${renderPartialSegmentsHtml(cap.segments, '')}
+          ${isHistSource ? '<span class="aq-qcap-seg-src">历史样本</span>' : ''}
+        </div>
+      </div>
+    `;
+  }
 
   const rows = [];
-  rows.push(
-    `<div class="aq-qcap-pop-row"><span class="aq-qcap-pop-lbl">官方满额</span><span class="aq-qcap-pop-val"><strong>${escapeHtml(formatCompactMoney(cap.fullCny, 'cny'))}</strong><span class="aq-qcap-pop-sub">${escapeHtml(formatCompactMoney(cap.fullUsd, 'usd'))}</span></span></div>`
-  );
-  rows.push(
-    `<div class="aq-qcap-pop-row"><span class="aq-qcap-pop-lbl">参考 Token</span><span class="aq-qcap-pop-val">${escapeHtml(formatCompactTokensShort(cap.fullTokens))}</span></div>`
-  );
+  const cachePct = Number(cap.cacheHitRate) > 0 ? Math.round(cap.cacheHitRate * 100) : 0;
   if (cap.currentUsed && cap.currentUsed.tokens > 0) {
-    const pctNote =
-      Number(cap.currentUsed.deltaFrac) >= 0.005
-        ? ` (${Math.round(cap.currentUsed.deltaFrac * 100)}%)`
-        : '';
+    const subParts = [formatCompactTokensShort(cap.currentUsed.tokens)];
+    if (cachePct > 0) subParts.push(`缓存${cachePct}%`);
     rows.push(
-      `<div class="aq-qcap-pop-row"><span class="aq-qcap-pop-lbl">本周期已用</span><span class="aq-qcap-pop-val">${escapeHtml(formatCompactMoney(cap.currentUsed.cny, 'cny'))}<span class="aq-qcap-pop-sub">${escapeHtml(formatCompactTokensShort(cap.currentUsed.tokens))}${pctNote}</span></span></div>`
+      `<div class="aq-qcap-pop-row"><span class="aq-qcap-pop-lbl">本周期已用</span><span class="aq-qcap-pop-val">${escapeHtml(formatCompactMoney(cap.currentUsed.cny, 'cny'))}<span class="aq-qcap-pop-sub">· ${escapeHtml(subParts.join(' · '))}</span></span></div>`
     );
-  }
-  if (Number(cap.cacheHitRate) > 0) {
+  } else if (cachePct > 0) {
     rows.push(
-      `<div class="aq-qcap-pop-row"><span class="aq-qcap-pop-lbl">缓存命中率</span><span class="aq-qcap-pop-val">${(cap.cacheHitRate * 100).toFixed(1)}%</span></div>`
-    );
-  }
-  if (cap.source === 'last-actual' && cap.currentLiveEst) {
-    rows.push(
-      `<div class="aq-qcap-pop-row"><span class="aq-qcap-pop-lbl">当前实时推算</span><span class="aq-qcap-pop-val">${escapeHtml(formatCompactMoney(cap.currentLiveEst.cny, 'cny'))}</span></div>`
+      `<div class="aq-qcap-pop-row"><span class="aq-qcap-pop-lbl">缓存命中率</span><span class="aq-qcap-pop-val">${cachePct}%</span></div>`
     );
   }
   if (isDrift && cap.driftFromActual) {
@@ -129,20 +204,30 @@ function renderQuotaCapPopoverHtml(cap, poolLabel, winLabel) {
     rows.push(
       `<div class="aq-qcap-pop-row"><span class="aq-qcap-pop-lbl">上次实测</span><span class="aq-qcap-pop-val">${escapeHtml(formatCompactMoney(cap.driftFromActual.prevCny, 'cny'))}<span class="aq-qcap-pop-sub">${sign}${pctChg}%</span></span></div>`
     );
-  }
-  if (cap.measuredAt) {
+  } else if (!isActual && cap.lastActual && Number(cap.lastActual.usd) > 0) {
+    const refDate = cap.lastActual.measuredAt ? formatShortDateTime(cap.lastActual.measuredAt).split(' ')[0] : '';
     rows.push(
-      `<div class="aq-qcap-pop-row"><span class="aq-qcap-pop-lbl">${isActual ? '实测时间' : '更新时间'}</span><span class="aq-qcap-pop-val">${escapeHtml(formatShortDateTime(cap.measuredAt))}</span></div>`
+      `<div class="aq-qcap-pop-row"><span class="aq-qcap-pop-lbl">上次实测</span><span class="aq-qcap-pop-val">${escapeHtml(formatCompactMoney(cap.lastActual.cny, 'cny'))}${refDate ? `<span class="aq-qcap-pop-sub">· ${escapeHtml(refDate)}</span>` : ''}</span></div>`
     );
   }
+
+  const footTime = cap.measuredAt ? formatShortDateTime(cap.measuredAt) : '';
 
   return `
     <div class="aq-qcap-pop-hdr">
       <span class="aq-qcap-pop-title">${escapeHtml(title)}</span>
       <span class="aq-us-badge ${badgeCls}">${badgeText}</span>
     </div>
-    <div class="aq-qcap-pop-rows">${rows.join('')}</div>
-    <div class="aq-qcap-pop-foot">点击查看账户历史额度</div>
+    <div class="aq-qcap-pop-hero">
+      <span class="aq-qcap-pop-money">${escapeHtml(formatCompactMoney(cap.fullCny, 'cny'))}</span>
+      <span class="aq-qcap-pop-meta">${escapeHtml(formatCompactMoney(cap.fullUsd, 'usd'))} · 参考 ${escapeHtml(formatCompactTokensShort(cap.fullTokens))}</span>
+    </div>
+    ${segSectionHtml}
+    ${rows.length > 0 ? `<div class="aq-qcap-pop-rows">${rows.join('')}</div>` : ''}
+    <div class="aq-qcap-pop-foot">
+      <span>${escapeHtml(footTime)}</span>
+      <span class="aq-qcap-pop-cta">查看历史 ›</span>
+    </div>
   `;
 }
 
@@ -159,7 +244,7 @@ function showQuotaCapTooltip(cellEl) {
   pop.innerHTML = renderQuotaCapPopoverHtml(cap, poolLabel, winLabel);
 
   const rect = cellEl.getBoundingClientRect();
-  const popW = pop.offsetWidth || 242;
+  const popW = pop.offsetWidth || 256;
   const popH = pop.offsetHeight || 130;
   const centerLeft = rect.left + rect.width / 2 - popW / 2;
   const left = Math.max(10, Math.min(centerLeft, window.innerWidth - popW - 10));
@@ -210,7 +295,7 @@ export function renderOfficialQuotaMatrixHtml(groups, email = '') {
         <span class="aq-qcap-legend"><span><span class="aq-qcap-dot"></span>实测</span></span>
       </div>
       <table class="aq-qcap-table">
-        <thead><tr><th>模型组</th><th>5h 满额</th><th>周满额</th></tr></thead>
+        <thead><tr><th>模型组</th><th class="aq-qcap-win-th" data-aq-open-history="${escapeHtml(normEmail)}" data-aq-qcap-win="5h" title="点击查看 5h 满额历史">5h 满额</th><th class="aq-qcap-win-th" data-aq-open-history="${escapeHtml(normEmail)}" data-aq-qcap-win="weekly" title="点击查看周满额历史">周满额</th></tr></thead>
         <tbody>${rows.join('')}</tbody>
       </table>
     </div>
@@ -226,10 +311,11 @@ export function bindOpenHistoryButtons(container) {
       ev.preventDefault();
       ev.stopPropagation();
       const email = el.getAttribute('data-aq-open-history') || '';
+      const win = el.getAttribute('data-aq-qcap-win') || 'all';
       hideQuotaCapTooltip();
       closeQuotaTooltip();
       hideAccountQuotaTooltip();
-      openUsageStatsModal({ tab: 'history', email });
+      openUsageStatsModal({ tab: 'history', email, window: win });
     });
     if (el.hasAttribute('data-aq-qcap-pool')) {
       el.addEventListener('pointerenter', () => {
@@ -318,13 +404,16 @@ function requestUsageStatsTimeRange({ forceRefresh = false } = {}) {
   }
 }
 
-export function openUsageStatsModal({ tab = 'history', email = null } = {}) {
+export function openUsageStatsModal({ tab = 'history', email = null, window: win = null } = {}) {
   closeKeySettingsModal();
   const us = state.usageStats;
   us.open = true;
   us.tab = tab === 'usage' ? 'usage' : 'history';
   if (email !== null && email !== undefined) {
     us.historyEmail = String(email || '').trim().toLowerCase();
+  }
+  if (win === '5h' || win === 'weekly' || win === 'all') {
+    us.historyWindow = win;
   }
   if (!us.customStartDate || !us.customEndDate) {
     const now = new Date();
@@ -538,6 +627,20 @@ export function openUsageStatsModal({ tab = 'history', email = null } = {}) {
           }
           renderUsageStatsModal();
         }
+        return;
+      }
+      const pickWinEl = ev.target?.closest?.('[data-aq-us-pick-win]');
+      if (pickWinEl) {
+        const pickedWin = pickWinEl.getAttribute('data-aq-us-pick-win') || 'all';
+        const pickedEmail = String(pickWinEl.getAttribute('data-aq-us-pick-win-email') || '').trim().toLowerCase();
+        if (us.historyEmail === pickedEmail && us.historyWindow === pickedWin) {
+          us.historyWindow = 'all';
+        } else {
+          if (pickedEmail) us.historyEmail = pickedEmail;
+          if (pickedWin === '5h' || pickedWin === 'weekly') us.historyWindow = pickedWin;
+        }
+        if (us.historyData) renderUsageStatsModal();
+        else requestUsageStatsHistory();
         return;
       }
       const pickEmailEl = ev.target?.closest?.('[data-aq-us-pick-email]');
@@ -833,10 +936,8 @@ function renderUsageStatsHistoryTabHtml(us) {
                             : isIncomplete
                               ? '样本残缺'
                               : '追踪中';
-                    const cleanPct = Math.round((Number(s.cleanDeltaFrac) || 0) * 100);
-                    const badPct = Math.round((Number(s.badDeltaFrac) || 0) * 100);
                     const badgeTitle = isPartialEst
-                      ? ` title="${escapeHtml(`已自动剔除约 ${badPct}% 跨端/漏计断层，仅基于其余 ${cleanPct}% 干净区间推算`)}"`
+                      ? ` title="${escapeHtml(buildPartialSegmentsTitle(s.segments, s.cleanDeltaFrac, s.badDeltaFrac))}"`
                       : isIncomplete
                         ? ' title="本周期包含未在本机统计的大额额度消耗（如其他设备使用），且干净样本不足，暂不推算满额"'
                         : '';
@@ -856,8 +957,11 @@ function renderUsageStatsHistoryTabHtml(us) {
                     if (Number(s.cacheHitRate) > 0) {
                       subBits.push(`缓存 ${(s.cacheHitRate * 100).toFixed(0)}%`);
                     }
+                    const isWinPicked = Boolean(
+                      us.historyEmail === ag.normEmail && us.historyWindow === s.window
+                    );
                     return `
-                      <div class="aq-us-win-box">
+                      <div class="aq-us-win-box is-clickable${isWinPicked ? ' is-picked' : ''}" data-aq-us-pick-win="${escapeHtml(s.window)}" data-aq-us-pick-win-email="${escapeHtml(ag.normEmail)}" title="${isWinPicked ? '点击恢复查看全部窗口' : `点击仅查看该账号的 ${winLbl} 历史`}">
                         <div class="aq-us-card-top">
                           <span>${winLbl}</span>
                           <span class="aq-us-badge ${badgeCls}"${badgeTitle}>${badgeText}</span>
@@ -965,10 +1069,14 @@ function renderUsageStatsHistoryTabHtml(us) {
                       : isPartial
                         ? '残缺推算'
                         : '推算';
-                  const rowBadgeTitle = isPartial
-                    ? ` title="${escapeHtml(`已剔除约 ${Math.round((Number(r.badDeltaFrac) || 0) * 100)}% 漏计断层，基于其余 ${Math.round((Number(r.cleanDeltaFrac) || 0) * 100)}% 干净区间推算`)}"`
+                  const partialTip = isPartial
+                    ? buildPartialSegmentsTitle(r.segments, r.cleanDeltaFrac, r.badDeltaFrac)
                     : '';
+                  const rowBadgeTitle = partialTip ? ` title="${escapeHtml(partialTip)}"` : '';
                   const spanStr = `${Math.round((Number(r.startFrac) || 0) * 100)}% → ${Math.round((Number(r.endFrac) || 0) * 100)}%`;
+                  const spanCellHtml = isPartial
+                    ? renderPartialSegmentsHtml(r.segments, spanStr)
+                    : escapeHtml(spanStr);
                   const usedStr = `${moneyOf(r.usedCny, r.usedUsd)} · ${formatCompactTokensShort(r.usedTokens)}`;
                   const fullMoneyStr = r.fullUsd > 0 ? moneyOf(r.fullCny, r.fullUsd) : '—';
                   const fullTokStr = r.fullTokens > 0 ? formatCompactTokensShort(r.fullTokens) : '—';
@@ -986,7 +1094,7 @@ function renderUsageStatsHistoryTabHtml(us) {
                       <td class="aq-us-tbl-email" title="${escapeHtml(r.email)}">${escapeHtml(r.email.length > 22 ? `${r.email.slice(0, 21)}…` : r.email)}${r.planName ? ` <span class="aq-qp-badge">${escapeHtml(r.planName)}</span>` : ''}</td>
                       <td>${escapeHtml(shortMatrixPoolLabel(r.poolKey, r.groupName))} · ${r.window === '5h' ? '5h' : '周'}</td>
                       <td><span class="aq-us-badge ${badgeCls}"${rowBadgeTitle}>${badgeText}</span></td>
-                      <td>${escapeHtml(spanStr)}</td>
+                      <td${rowBadgeTitle}>${spanCellHtml}</td>
                       <td class="is-num">${escapeHtml(usedStr)}</td>
                       <td class="is-num" style="font-weight:600">${escapeHtml(fullMoneyStr)}</td>
                       <td class="is-num" style="opacity:0.75">${escapeHtml(fullTokStr)}</td>

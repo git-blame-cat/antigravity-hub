@@ -237,11 +237,23 @@ function createSlimScrollController(eventRoot, { getThumbHost, resolveMeta, igno
     }, 650);
   };
 
+  const LATCH_IDLE_MS = 450;
+  const LATCH_MOVE_PX = 6;
+  let wheelLatch = null; // { chain, lastWheelAt, startX, startY }
+
+  const onPointerMove = (ev) => {
+    if (!wheelLatch) return;
+    if (Math.hypot(ev.clientX - wheelLatch.startX, ev.clientY - wheelLatch.startY) > LATCH_MOVE_PX) {
+      wheelLatch = null;
+    }
+  };
+  const clearWheelLatch = () => {
+    wheelLatch = null;
+  };
+
   const onWheel = (ev) => {
     if (!isInstanceAlive() || !eventRoot.isConnected) return;
     if (ev.ctrlKey || ev.metaKey) return;
-    const t = ev.target;
-    if (ignoreSelector && t?.closest?.(ignoreSelector)) return;
 
     const scaleY = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? eventRoot.clientHeight || 400 : 1;
     const scaleX = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? eventRoot.clientWidth || 400 : 1;
@@ -249,21 +261,46 @@ function createSlimScrollController(eventRoot, { getThumbHost, resolveMeta, igno
     let remX = (ev.deltaX || 0) * scaleX;
     if (!remY && !remX) return;
 
-    const chain = [];
-    const seenEls = new Set();
-    let cur = t?.nodeType === 1 ? t : t?.parentElement;
-    while (cur && cur !== eventRoot.parentElement) {
-      const meta = resolveMeta(cur);
-      if (meta) {
-        const targetEl = meta.targetEl || cur;
-        if (targetEl && !seenEls.has(targetEl)) {
-          seenEls.add(targetEl);
-          chain.push({ el: targetEl, meta });
-        }
+    // 锁定同一次连续滚轮手势的起始滚动链，防止滚动中途其他可滚容器滑入指针下方时被中途劫持
+    const now = performance.now();
+    let chain = null;
+    let fromLatch = false;
+    if (
+      wheelLatch &&
+      now - wheelLatch.lastWheelAt <= LATCH_IDLE_MS &&
+      Math.hypot(ev.clientX - wheelLatch.startX, ev.clientY - wheelLatch.startY) <= LATCH_MOVE_PX
+    ) {
+      const aliveChain = wheelLatch.chain.filter((item) => item.el?.isConnected);
+      if (aliveChain.length > 0) {
+        wheelLatch.chain = aliveChain;
+        chain = aliveChain;
+        fromLatch = true;
+      } else {
+        wheelLatch = null;
       }
-      cur = cur.parentElement;
+    } else {
+      wheelLatch = null;
     }
-    if (chain.length === 0) return;
+
+    if (!chain) {
+      const t = ev.target;
+      if (ignoreSelector && t?.closest?.(ignoreSelector)) return;
+      chain = [];
+      const seenEls = new Set();
+      let cur = t?.nodeType === 1 ? t : t?.parentElement;
+      while (cur && cur !== eventRoot.parentElement) {
+        const meta = resolveMeta(cur);
+        if (meta) {
+          const targetEl = meta.targetEl || cur;
+          if (targetEl && !seenEls.has(targetEl)) {
+            seenEls.add(targetEl);
+            chain.push({ el: targetEl, meta });
+          }
+        }
+        cur = cur.parentElement;
+      }
+      if (chain.length === 0) return;
+    }
 
     let anyHandled = false;
     state.suppressSlimScrollUntil = performance.now() + 60;
@@ -307,8 +344,15 @@ function createSlimScrollController(eventRoot, { getThumbHost, resolveMeta, igno
     }
 
     if (anyHandled) {
+      if (fromLatch && wheelLatch) {
+        wheelLatch.lastWheelAt = now;
+      } else {
+        wheelLatch = { chain, lastWheelAt: now, startX: ev.clientX, startY: ev.clientY };
+      }
       ev.preventDefault();
       ev.stopPropagation();
+    } else {
+      wheelLatch = null;
     }
   };
 
@@ -323,13 +367,18 @@ function createSlimScrollController(eventRoot, { getThumbHost, resolveMeta, igno
 
   eventRoot.addEventListener('wheel', onWheel, { passive: false });
   eventRoot.addEventListener('scroll', onScroll, true);
+  eventRoot.addEventListener('pointermove', onPointerMove, { passive: true });
+  eventRoot.addEventListener('pointerdown', clearWheelLatch, { passive: true });
 
   return {
     root: eventRoot,
     cleanup: () => {
+      wheelLatch = null;
       try {
         eventRoot.removeEventListener('wheel', onWheel);
         eventRoot.removeEventListener('scroll', onScroll, true);
+        eventRoot.removeEventListener('pointermove', onPointerMove);
+        eventRoot.removeEventListener('pointerdown', clearWheelLatch);
       } catch {}
       for (const entry of entries.values()) {
         if (entry.hideTimer) clearTimeout(entry.hideTimer);

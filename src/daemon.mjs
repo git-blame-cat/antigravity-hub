@@ -1556,6 +1556,8 @@ export async function runDaemon({
   };
 
   const hydrateSession = async (session) => {
+    // 页面重载后在推送任何下行状态前先补齐上行 __aqRpc 绑定，保证 UI 渲染出来即可交互
+    await ipc.bindSessionRpc(session);
     if (session.pendingDetach) {
       const pending = session.pendingDetach;
       session.pendingDetach = null;
@@ -1623,8 +1625,8 @@ export async function runDaemon({
     const uiAuthFrag =
       'const pn = String(location.pathname || ""); const wb = !d && Boolean(document.querySelector("[data-testid=\\"sidebar-split\\"], .bg-sidebar, [data-testid=\\"conversation-view\\"]")); const ob = !d && (pn === "/onboarding" || pn.startsWith("/onboarding/")); const ua = !d && Boolean(document.querySelector("[data-testid=\\"unauthenticated-standalone-overlay\\"]"));';
     const tickStateExpr = isWin32
-      ? `(() => { const d = document.documentElement?.getAttribute?.("data-aq-detached-chat") === "1"; const t = String(document.title || "").trim(); const f = Boolean(document.hasFocus && document.hasFocus()); const fa = Number(window.__aqLastFocusAt || 0) || 0; const mx = window.outerWidth >= ((window.screen?.availWidth || 0) - 4) && window.outerHeight >= ((window.screen?.availHeight || 0) - 4); ${uiAuthFrag} return { v: window.__aq_version || "", h: Boolean(window.__aqHydrated), d, wb, ob, ua, cid: window.__aqGetWatchedCascadeId ? window.__aqGetWatchedCascadeId() : "", t, f, fa, b: !document.hidden ? { x: Math.round(window.screenX), y: Math.round(window.screenY), width: Math.round(window.outerWidth), height: Math.round(window.outerHeight), maximized: mx } : null }; })()`
-      : `(() => { const d = document.documentElement?.getAttribute?.("data-aq-detached-chat") === "1"; const t = String(document.title || "").trim(); const f = Boolean(document.hasFocus && document.hasFocus()); const fa = Number(window.__aqLastFocusAt || 0) || 0; ${uiAuthFrag} return { v: window.__aq_version || "", h: Boolean(window.__aqHydrated), d, wb, ob, ua, cid: window.__aqGetWatchedCascadeId ? window.__aqGetWatchedCascadeId() : "", t, f, fa, b: !document.hidden ? { x: Math.round(window.screenX), y: Math.round(window.screenY), width: Math.round(window.outerWidth), height: Math.round(window.outerHeight), maximized: false } : null }; })()`;
+      ? `(() => { const d = document.documentElement?.getAttribute?.("data-aq-detached-chat") === "1"; const t = String(document.title || "").trim(); const f = Boolean(document.hasFocus && document.hasFocus()); const fa = Number(window.__aqLastFocusAt || 0) || 0; const mx = window.outerWidth >= ((window.screen?.availWidth || 0) - 4) && window.outerHeight >= ((window.screen?.availHeight || 0) - 4); ${uiAuthFrag} return { v: window.__aq_version || "", h: Boolean(window.__aqHydrated), r: typeof window.__aqRpc === "function", d, wb, ob, ua, cid: window.__aqGetWatchedCascadeId ? window.__aqGetWatchedCascadeId() : "", t, f, fa, b: !document.hidden ? { x: Math.round(window.screenX), y: Math.round(window.screenY), width: Math.round(window.outerWidth), height: Math.round(window.outerHeight), maximized: mx } : null }; })()`
+      : `(() => { const d = document.documentElement?.getAttribute?.("data-aq-detached-chat") === "1"; const t = String(document.title || "").trim(); const f = Boolean(document.hasFocus && document.hasFocus()); const fa = Number(window.__aqLastFocusAt || 0) || 0; ${uiAuthFrag} return { v: window.__aq_version || "", h: Boolean(window.__aqHydrated), r: typeof window.__aqRpc === "function", d, wb, ob, ua, cid: window.__aqGetWatchedCascadeId ? window.__aqGetWatchedCascadeId() : "", t, f, fa, b: !document.hidden ? { x: Math.round(window.screenX), y: Math.round(window.screenY), width: Math.round(window.outerWidth), height: Math.round(window.outerHeight), maximized: false } : null }; })()`;
 
     const tickResults = await Promise.allSettled(
       sessionEntries.map(async ([id, session]) => {
@@ -1669,6 +1671,7 @@ export async function runDaemon({
           session.lastPushedRawTurns = null;
           session.lastThinkingPushSig = '';
           session.lastOriginalPushSig = '';
+          await ipc.bindSessionRpc(session);
           await session.client.send('Runtime.evaluate', { expression: script, returnByValue: false });
           await hydrateSession(session);
         } else if (!pageState.h) {
@@ -1677,6 +1680,9 @@ export async function runDaemon({
           session.lastOriginalPushSig = '';
           await hydrateSession(session);
         } else {
+          if (!pageState.r) {
+            await ipc.bindSessionRpc(session);
+          }
           if (session.hostConfirmed && session.hydrated) {
             const fullTitle = String(pageState.t || '').trim();
             tickLayoutEntries.push({
@@ -2064,7 +2070,7 @@ export async function runDaemon({
       unsubscribePricing?.();
     } catch {}
     try {
-      usageStatsManager.flushSync();
+      usageStatsManager.close();
     } catch {}
     for (const session of attached.values()) session.client.close();
     attached.clear();

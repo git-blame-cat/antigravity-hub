@@ -207,32 +207,43 @@ export function createDaemonIpcBridge({ sessions, log = console.error }) {
     }
   };
 
+  // 上下文级绑定：页面 reload 后新 executionContext 不继承未启用 Runtime.enable 的 binding，需在文档注水时补绑
+  const bindSessionRpc = async (session) => {
+    if (!session?.client?.isOpen()) return null;
+    return session.client.send('Runtime.addBinding', { name: '__aqRpc' });
+  };
+
+  // 连接级注册：同一 WebSocket 连接仅注册一次 onBinding 路由，并立即绑定当前页面上下文
   const attachSessionRpc = async (session) => {
-    await session.client.send('Runtime.addBinding', { name: '__aqRpc' });
-    session.client.onBinding((params) => {
-      if (params?.name !== '__aqRpc') return;
-      let envelope;
-      try {
-        envelope = JSON.parse(String(params.payload || '{}'));
-      } catch {
-        return;
-      }
-      const topic = String(envelope?.topic || '').trim();
-      const handler = rpcHandlers.get(topic);
-      if (handler) {
-        Promise.resolve()
-          .then(() => handler(session, envelope?.payload ?? {}))
-          .catch((err) => {
-            log(`[cdp-bridge] rpc "${topic}" failed: ${err?.stack || err?.message || err}`);
-          });
-      }
-    });
+    if (!session.rpcListenerAttached) {
+      session.rpcListenerAttached = true;
+      session.client.onBinding((params) => {
+        if (params?.name !== '__aqRpc') return;
+        let envelope;
+        try {
+          envelope = JSON.parse(String(params.payload || '{}'));
+        } catch {
+          return;
+        }
+        const topic = String(envelope?.topic || '').trim();
+        const handler = rpcHandlers.get(topic);
+        if (handler) {
+          Promise.resolve()
+            .then(() => handler(session, envelope?.payload ?? {}))
+            .catch((err) => {
+              log(`[cdp-bridge] rpc "${topic}" failed: ${err?.stack || err?.message || err}`);
+            });
+        }
+      });
+    }
+    await bindSessionRpc(session);
   };
 
   return {
     push,
     broadcast,
     registerRpc,
+    bindSessionRpc,
     attachSessionRpc,
   };
 }

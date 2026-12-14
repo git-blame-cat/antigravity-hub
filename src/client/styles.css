@@ -2030,6 +2030,16 @@ html[data-aq-quota-theme="macos"] :is(body.dark, body.theme-dark),
 .aq-qcap-table th:first-child {
   text-align: left;
 }
+.aq-qcap-win-th {
+  cursor: pointer;
+  transition: color 0.12s ease;
+}
+.aq-qcap-win-th:hover {
+  color: #18181b;
+}
+:is(body.dark, body.theme-dark, html.dark, html[data-theme="dark"], html[data-ag-theme-mode="dark"]) .aq-qcap-win-th:hover {
+  color: #f4f4f5;
+}
 :is(body.dark, body.theme-dark, html.dark, html[data-theme="dark"], html[data-ag-theme-mode="dark"]) .aq-qcap-table th {
   color: #8c8c96;
 }
@@ -2102,9 +2112,9 @@ html[data-aq-quota-theme="macos"] :is(body.dark, body.theme-dark),
 
 /* Fast structured hover popover for D4 official-quota matrix cells */
 #aq-qcap-tooltip {
-  width: 242px;
-  max-width: min(260px, calc(100vw - 20px));
-  padding: 10px 11px 9px;
+  width: 256px;
+  max-width: min(272px, calc(100vw - 20px));
+  padding: 10px 12px 9px;
   border-radius: 10px;
   background: #ffffff;
   color: #18181b;
@@ -2125,18 +2135,97 @@ html[data-aq-quota-theme="macos"] :is(body.dark, body.theme-dark),
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding-bottom: 6px;
-  margin-bottom: 6px;
-  border-bottom: 1px solid rgba(127, 127, 127, 0.14);
+  margin-bottom: 7px;
 }
 .aq-qcap-pop-title {
   font-size: 11px;
   font-weight: 600;
   letter-spacing: -0.01em;
 }
+.aq-qcap-pop-hero {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin-bottom: 8px;
+}
+.aq-qcap-pop-money {
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+.aq-qcap-pop-meta {
+  font-size: 10.5px;
+  color: #71717a;
+  white-space: nowrap;
+}
+:is(body.dark, body.theme-dark, html.dark, html[data-theme="dark"], html[data-ag-theme-mode="dark"]) .aq-qcap-pop-meta {
+  color: #9697a3;
+}
+.aq-qcap-pop-segwrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 8px;
+  font-size: 10px;
+}
+.aq-qcap-pop-segrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.aq-qcap-seg-src {
+  flex-shrink: 0;
+  font-size: 9.5px;
+  color: #71717a;
+}
+:is(body.dark, body.theme-dark, html.dark, html[data-theme="dark"], html[data-ag-theme-mode="dark"]) .aq-qcap-seg-src {
+  color: #8c8c96;
+}
+.aq-qcap-pop-bar {
+  display: flex;
+  width: 100%;
+  height: 5px;
+  border-radius: 9999px;
+  overflow: hidden;
+  background: rgba(127, 127, 127, 0.14);
+}
+.aq-qcap-bar-clean {
+  height: 100%;
+  background: #3b82f6;
+}
+.aq-qcap-bar-clean.is-actual {
+  background: #10b981;
+}
+.aq-qcap-bar-gap {
+  height: 100%;
+  background: repeating-linear-gradient(
+    -45deg,
+    #f59e0b,
+    #f59e0b 2.5px,
+    rgba(245, 158, 11, 0.45) 2.5px,
+    rgba(245, 158, 11, 0.45) 5px
+  );
+}
+.aq-qcap-bar-idle {
+  height: 100%;
+  background: transparent;
+}
+:is(body.dark, body.theme-dark, html.dark, html[data-theme="dark"], html[data-ag-theme-mode="dark"]) .aq-qcap-pop-bar {
+  background: rgba(255, 255, 255, 0.1);
+}
+:is(body.dark, body.theme-dark, html.dark, html[data-theme="dark"], html[data-ag-theme-mode="dark"]) .aq-qcap-bar-clean {
+  background: #60a5fa;
+}
+:is(body.dark, body.theme-dark, html.dark, html[data-theme="dark"], html[data-ag-theme-mode="dark"]) .aq-qcap-bar-clean.is-actual {
+  background: #34d399;
+}
 .aq-qcap-pop-rows {
   display: grid;
   gap: 4px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(127, 127, 127, 0.12);
 }
 .aq-qcap-pop-row {
   display: flex;
@@ -2180,14 +2269,25 @@ html[data-aq-quota-theme="macos"] :is(body.dark, body.theme-dark),
   color: #9697a3;
 }
 .aq-qcap-pop-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin-top: 7px;
   padding-top: 6px;
   border-top: 1px solid rgba(127, 127, 127, 0.12);
   font-size: 9.5px;
   color: #71717a;
 }
+.aq-qcap-pop-cta {
+  font-weight: 500;
+  color: #52525b;
+}
 :is(body.dark, body.theme-dark, html.dark, html[data-theme="dark"], html[data-ag-theme-mode="dark"]) .aq-qcap-pop-foot {
   color: #8c8c96;
+}
+:is(body.dark, body.theme-dark, html.dark, html[data-theme="dark"], html[data-ag-theme-mode="dark"]) .aq-qcap-pop-cta {
+  color: #a1a1aa;
 }
 
 /* 2A Dual-Tab Usage Stats & Account Quota History Modal */
@@ -2665,6 +2765,46 @@ html[data-aq-quota-theme="macos"] :is(body.dark, body.theme-dark),
 :is(body.dark, body.theme-dark, html.dark, html[data-theme="dark"], html[data-ag-theme-mode="dark"]) .aq-us-win-box {
   background: rgba(255, 255, 255, 0.035);
   border-color: rgba(255, 255, 255, 0.07);
+}
+.aq-us-win-box.is-clickable {
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.aq-us-win-box.is-clickable:hover {
+  border-color: rgba(59, 130, 246, 0.35);
+}
+.aq-us-win-box.is-picked {
+  border-color: rgba(59, 130, 246, 0.65);
+  background: rgba(59, 130, 246, 0.05);
+}
+:is(body.dark, body.theme-dark, html.dark, html[data-theme="dark"], html[data-ag-theme-mode="dark"]) .aq-us-win-box.is-picked {
+  border-color: rgba(96, 165, 250, 0.55);
+  background: rgba(96, 165, 250, 0.08);
+}
+.aq-us-segs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 5px;
+  line-height: 1.35;
+}
+.aq-us-seg-clean {
+  white-space: nowrap;
+}
+.aq-us-seg-gap {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4.5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 550;
+  white-space: nowrap;
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+}
+:is(body.dark, body.theme-dark, html.dark, html[data-theme="dark"], html[data-ag-theme-mode="dark"]) .aq-us-seg-gap {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fbbf24;
 }
 .aq-us-tbl-email {
   font-weight: 550;

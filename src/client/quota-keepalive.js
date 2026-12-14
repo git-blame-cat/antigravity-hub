@@ -2211,7 +2211,7 @@ function bindQuotaTooltipActions(tt) {
       ev.preventDefault();
       ev.stopPropagation();
       closeQuotaTooltip();
-      openUsageStatsModal({ tab: 'history' });
+      openUsageStatsModal({ tab: 'history', window: 'all' });
     });
   }
   const cycleThemeBtn = tt.querySelector('[data-aq-quota-theme-cycle]');

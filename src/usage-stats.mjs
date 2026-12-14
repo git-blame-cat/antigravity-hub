@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
-import { readJsonSyncSafe, writeJsonAtomic, writeJsonAtomicSync as writeJsonAtomicSyncRaw } from './json-store.mjs';
+import { readJsonSyncSafe } from './json-store.mjs';
 import { getDbSignature, parseConversationUsageRecords } from './proto-metrics.mjs';
 import { normalizePricingModel } from './token-pricing.mjs';
 
@@ -49,6 +50,7 @@ function computeEffectiveCycleEst(cycle, win) {
       deltaFrac,
       partial: false,
       badDeltaFrac: 0,
+      segments: [],
     };
   }
   const cleanDeltaFrac = Number(cycle.cleanDeltaFrac) || 0;
@@ -63,6 +65,7 @@ function computeEffectiveCycleEst(cycle, win) {
     deltaFrac: cleanDeltaFrac,
     partial: true,
     badDeltaFrac: Number(cycle.badDeltaFrac) || 0,
+    segments: Array.isArray(cycle.segments) ? cycle.segments : [],
   };
 }
 
@@ -152,11 +155,13 @@ function formatModelDisplayName(canonical, rawModel = '', rawLabel = '') {
   return '未知模型';
 }
 
-function writeJsonAtomicSync(filePath, data) {
-  if (!filePath) return;
+function parseJsonSafe(raw, fallback) {
+  if (typeof raw !== 'string' || !raw) return fallback;
   try {
-    writeJsonAtomicSyncRaw(filePath, data, { pretty: false });
-  } catch {}
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
 }
 
 function pad2(n) {
@@ -632,6 +637,16 @@ export function projectAccountCycles({
       let cleanTokens = 0;
       let cleanUsd = 0;
       let badDeltaFrac = 0;
+      // 合并连续同性质（clean/bad）区间，供前端在残缺推算时直观展示具体断层位置
+      const segments = [];
+      const pushSegment = (kind, fromFrac, toFrac) => {
+        const prev = segments.length > 0 ? segments[segments.length - 1] : null;
+        if (prev && prev.kind === kind && Math.abs(prev.to - fromFrac) <= 0.001) {
+          prev.to = toFrac;
+        } else {
+          segments.push({ kind, from: fromFrac, to: toFrac });
+        }
+      };
       const frontierEndTs = depletedEndTs || Number(lastEvt.ts) || nowMs;
 
       for (let j = 0; j < evs.length; j++) {
@@ -668,10 +683,12 @@ export function projectAccountCycles({
           );
           if (isBadBypass) {
             badDeltaFrac += drop;
+            pushSegment('bad', anchorFrac, f);
           } else {
             cleanDeltaFrac += drop;
             cleanTokens += segTokens;
             cleanUsd += segUsd;
+            pushSegment('clean', anchorFrac, f);
           }
           consumedTokens = usedGrace ? cumWithGrace.tokens : cumStrict.tokens;
           consumedUsd = usedGrace ? cumWithGrace.usd : cumStrict.usd;
@@ -680,6 +697,7 @@ export function projectAccountCycles({
           // Do NOT advance anchorFrac on small zero-token poll gaps so drips accumulate,
           // but once a large unrecorded drop settles, isolate it into badDeltaFrac.
           badDeltaFrac += drop;
+          pushSegment('bad', anchorFrac, f);
           anchorFrac = f;
         }
       }
@@ -751,6 +769,7 @@ export function projectAccountCycles({
               badDeltaFrac,
               cleanTokens,
               cleanUsd,
+              segments,
             }
           : {}),
         usedUsd: totals.usd,
@@ -925,149 +944,452 @@ export function createUsageStatsManager({
   pricingManager,
   log = () => {},
 } = {}) {
-  const cachePath = stateDir ? path.join(stateDir, 'usage-stats-cache.json') : '';
-  const historyPath = stateDir ? path.join(stateDir, 'quota-history.json') : '';
+  const legacyCachePath = stateDir ? path.join(stateDir, 'usage-stats-cache.json') : '';
+  const legacyHistoryPath = stateDir ? path.join(stateDir, 'quota-history.json') : '';
+  const dbPath = stateDir ? path.join(stateDir, 'usage-stats.db') : '';
 
-  // Persistent cache of per-DB minute-bucketed usage records: filename -> { sig, records, deletedAt? }
-  const savedCache = readJsonSyncSafe(cachePath);
   const fileCache = new Map();
-  if (savedCache && savedCache.files && typeof savedCache.files === 'object') {
-    const sameVersion = savedCache.version === FILE_CACHE_VERSION;
-    for (const [name, entry] of Object.entries(savedCache.files)) {
-      if (!entry || typeof entry.sig !== 'string' || !Array.isArray(entry.records)) continue;
-      // 缓存升版时仅保留已从磁盘删除的会话墓碑，在盘会话交由后台刷新补齐 execId
-      if (sameVersion || Number(entry.deletedAt) > 0) {
-        fileCache.set(name, entry);
-      }
-    }
-  }
+  let historyStore = {
+    version: STORE_VERSION,
+    updatedAt: Date.now(),
+    accountSpans: [],
+    accounts: {},
+  };
+  const spanDbIds = new WeakMap(); // spanObj -> sqlite row id
 
-  // Event-sourced quota ledger store (auto-migrates v1 -> v2 on load)
-  const savedHistory = readJsonSyncSafe(historyPath);
-  let historyStore;
-  let migratedOnLoad = false;
-  if (
-    savedHistory &&
-    savedHistory.version === STORE_VERSION &&
-    savedHistory.accounts &&
-    typeof savedHistory.accounts === 'object'
-  ) {
-    historyStore = savedHistory;
-    if (!Array.isArray(historyStore.accountSpans)) historyStore.accountSpans = [];
-  } else if (
-    savedHistory &&
-    savedHistory.version === 1 &&
-    savedHistory.accounts &&
-    typeof savedHistory.accounts === 'object'
-  ) {
-    historyStore = migrateV1ToV2Store(savedHistory, Date.now());
-    migratedOnLoad = true;
-  } else {
-    historyStore = {
-      version: STORE_VERSION,
-      updatedAt: Date.now(),
-      accountSpans: [],
-      accounts: {},
-    };
+  // 增量持久化到单库 usage-stats.db（WAL + synchronous=NORMAL），彻底避免整文件重写大 JSON
+  let db = null;
+  let stmts = null;
+  if (dbPath) {
+    try {
+      fs.mkdirSync(stateDir, { recursive: true });
+      db = new DatabaseSync(dbPath);
+      if (process.platform !== 'win32') {
+        try {
+          fs.chmodSync(dbPath, 0o600);
+        } catch {}
+      }
+      db.exec(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA busy_timeout = 5000;
+        CREATE TABLE IF NOT EXISTS meta (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS usage_file_cache (
+          filename TEXT PRIMARY KEY,
+          sig TEXT NOT NULL,
+          deleted_at INTEGER NOT NULL DEFAULT 0,
+          records_json TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS quota_accounts (
+          norm_email TEXT PRIMARY KEY,
+          email TEXT NOT NULL,
+          plan_name TEXT NOT NULL,
+          known_pools_json TEXT NOT NULL,
+          legacy_history_json TEXT NOT NULL,
+          deleted_ids_json TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS quota_events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          norm_email TEXT NOT NULL,
+          ts INTEGER NOT NULL,
+          pool_key TEXT NOT NULL,
+          group_name TEXT NOT NULL,
+          window TEXT NOT NULL,
+          plan_name TEXT NOT NULL,
+          frac REAL NOT NULL,
+          reset_ts INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_quota_events_acct_ts ON quota_events(norm_email, ts);
+        CREATE TABLE IF NOT EXISTS account_spans (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          email TEXT NOT NULL,
+          start_ts INTEGER NOT NULL,
+          end_ts INTEGER NOT NULL
+        );
+      `);
+      stmts = {
+        getMeta: db.prepare('SELECT value FROM meta WHERE key = ?'),
+        setMeta: db.prepare(
+          'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+        ),
+        upsertCache: db.prepare(
+          'INSERT INTO usage_file_cache (filename, sig, deleted_at, records_json) VALUES (?, ?, ?, ?) ON CONFLICT(filename) DO UPDATE SET sig = excluded.sig, deleted_at = excluded.deleted_at, records_json = excluded.records_json'
+        ),
+        deleteCache: db.prepare('DELETE FROM usage_file_cache WHERE filename = ?'),
+        upsertAccount: db.prepare(
+          'INSERT INTO quota_accounts (norm_email, email, plan_name, known_pools_json, legacy_history_json, deleted_ids_json) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(norm_email) DO UPDATE SET email = excluded.email, plan_name = excluded.plan_name, known_pools_json = excluded.known_pools_json, legacy_history_json = excluded.legacy_history_json, deleted_ids_json = excluded.deleted_ids_json'
+        ),
+        insertEvent: db.prepare(
+          'INSERT INTO quota_events (norm_email, ts, pool_key, group_name, window, plan_name, frac, reset_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+        ),
+        pruneEvents: db.prepare('DELETE FROM quota_events WHERE norm_email = ? AND ts < ?'),
+        insertSpan: db.prepare('INSERT INTO account_spans (email, start_ts, end_ts) VALUES (?, ?, ?)'),
+        updateSpan: db.prepare('UPDATE account_spans SET end_ts = ? WHERE id = ?'),
+        pruneSpans: db.prepare('DELETE FROM account_spans WHERE end_ts < ?'),
+      };
+
+      const migratedFlag = stmts.getMeta.get('migrated_json_v1')?.value;
+      if (migratedFlag !== '1') {
+        // 首次迁入 SQLite：自动导入旧版 usage-stats-cache.json 与 quota-history.json，原 JSON 保留作备份
+        const savedCache = readJsonSyncSafe(legacyCachePath);
+        if (savedCache && savedCache.files && typeof savedCache.files === 'object') {
+          const sameVersion = savedCache.version === FILE_CACHE_VERSION;
+          for (const [name, entry] of Object.entries(savedCache.files)) {
+            if (!entry || typeof entry.sig !== 'string' || !Array.isArray(entry.records)) continue;
+            if (sameVersion || Number(entry.deletedAt) > 0) {
+              fileCache.set(name, entry);
+            }
+          }
+        }
+        const savedHistory = readJsonSyncSafe(legacyHistoryPath);
+        if (
+          savedHistory &&
+          savedHistory.version === STORE_VERSION &&
+          savedHistory.accounts &&
+          typeof savedHistory.accounts === 'object'
+        ) {
+          historyStore = savedHistory;
+          if (!Array.isArray(historyStore.accountSpans)) historyStore.accountSpans = [];
+        } else if (
+          savedHistory &&
+          savedHistory.version === 1 &&
+          savedHistory.accounts &&
+          typeof savedHistory.accounts === 'object'
+        ) {
+          historyStore = migrateV1ToV2Store(savedHistory, Date.now());
+        }
+
+        let importedEvents = 0;
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          for (const [name, entry] of fileCache.entries()) {
+            stmts.upsertCache.run(
+              name,
+              String(entry.sig || ''),
+              Number(entry.deletedAt) > 0 ? Math.round(Number(entry.deletedAt)) : 0,
+              JSON.stringify(Array.isArray(entry.records) ? entry.records : [])
+            );
+          }
+          for (const [normKey, rawAcct] of Object.entries(historyStore.accounts || {})) {
+            const norm = normalizeEmail(normKey);
+            if (!norm || !rawAcct || typeof rawAcct !== 'object') continue;
+            const knownPools = Array.isArray(rawAcct.knownPools) ? rawAcct.knownPools : [];
+            const legacyHistory = Array.isArray(rawAcct.legacyHistory) ? rawAcct.legacyHistory : [];
+            const deletedIds = Array.isArray(rawAcct.deletedIds) ? rawAcct.deletedIds : [];
+            stmts.upsertAccount.run(
+              norm,
+              String(rawAcct.email || norm).trim(),
+              String(rawAcct.planName || '').trim(),
+              JSON.stringify(knownPools),
+              JSON.stringify(legacyHistory),
+              JSON.stringify(deletedIds)
+            );
+            const evs = Array.isArray(rawAcct.events) ? rawAcct.events : [];
+            for (let i = 0; i < evs.length; i++) {
+              const ev = evs[i];
+              if (!ev) continue;
+              stmts.insertEvent.run(
+                norm,
+                Number(ev.ts) || 0,
+                String(ev.poolKey || ''),
+                String(ev.groupName || ''),
+                String(ev.window || ''),
+                String(ev.planName || ''),
+                Number(ev.frac) || 0,
+                Number(ev.resetTs) || 0
+              );
+              importedEvents += 1;
+            }
+          }
+          const spans = Array.isArray(historyStore.accountSpans) ? historyStore.accountSpans : [];
+          const migratedSpanIds = [];
+          for (let i = 0; i < spans.length; i++) {
+            const sp = spans[i];
+            if (!sp || !sp.email) continue;
+            const info = stmts.insertSpan.run(
+              String(sp.email),
+              Number(sp.startTs) || 0,
+              Number(sp.endTs) || 0
+            );
+            migratedSpanIds.push([sp, Number(info.lastInsertRowid)]);
+          }
+          stmts.setMeta.run('file_cache_version', String(FILE_CACHE_VERSION));
+          stmts.setMeta.run('store_version', String(STORE_VERSION));
+          stmts.setMeta.run('migrated_json_v1', '1');
+          db.exec('COMMIT');
+          for (let i = 0; i < migratedSpanIds.length; i++) {
+            spanDbIds.set(migratedSpanIds[i][0], migratedSpanIds[i][1]);
+          }
+          if (fileCache.size > 0 || importedEvents > 0 || spans.length > 0) {
+            log(
+              `[usage-stats] migrated JSON store to usage-stats.db (${fileCache.size} files, ${importedEvents} events, ${spans.length} spans)`
+            );
+          }
+        } catch (err) {
+          try {
+            db.exec('ROLLBACK');
+          } catch {}
+          throw err;
+        }
+      } else {
+        const savedFileCacheVer = Number(stmts.getMeta.get('file_cache_version')?.value || 0);
+        const sameVersion = savedFileCacheVer === FILE_CACHE_VERSION;
+        const cacheRows = db.prepare('SELECT filename, sig, deleted_at, records_json FROM usage_file_cache').all();
+        for (let i = 0; i < cacheRows.length; i++) {
+          const row = cacheRows[i];
+          const deletedAt = Number(row.deleted_at) || 0;
+          if (!sameVersion && deletedAt <= 0) continue;
+          const records = parseJsonSafe(row.records_json, null);
+          if (!Array.isArray(records)) continue;
+          const entry = { sig: String(row.sig || ''), records };
+          if (deletedAt > 0) entry.deletedAt = deletedAt;
+          fileCache.set(String(row.filename), entry);
+        }
+        if (!sameVersion) {
+          db.exec('BEGIN IMMEDIATE');
+          try {
+            db.exec('DELETE FROM usage_file_cache WHERE deleted_at = 0');
+            stmts.setMeta.run('file_cache_version', String(FILE_CACHE_VERSION));
+            db.exec('COMMIT');
+          } catch (err) {
+            try {
+              db.exec('ROLLBACK');
+            } catch {}
+            log(`[usage-stats] failed to upgrade file_cache_version: ${err?.message || err}`);
+          }
+        }
+
+        const acctRows = db
+          .prepare(
+            'SELECT norm_email, email, plan_name, known_pools_json, legacy_history_json, deleted_ids_json FROM quota_accounts'
+          )
+          .all();
+        for (let i = 0; i < acctRows.length; i++) {
+          const row = acctRows[i];
+          const norm = normalizeEmail(row.norm_email);
+          if (!norm) continue;
+          historyStore.accounts[norm] = {
+            email: String(row.email || norm).trim(),
+            planName: String(row.plan_name || '').trim(),
+            knownPools: parseJsonSafe(row.known_pools_json, []),
+            events: [],
+            legacyHistory: parseJsonSafe(row.legacy_history_json, []),
+            deletedIds: parseJsonSafe(row.deleted_ids_json, []),
+          };
+        }
+
+        const evtRows = db
+          .prepare(
+            'SELECT norm_email, ts, pool_key, group_name, window, plan_name, frac, reset_ts FROM quota_events ORDER BY id ASC'
+          )
+          .all();
+        for (let i = 0; i < evtRows.length; i++) {
+          const row = evtRows[i];
+          const norm = normalizeEmail(row.norm_email);
+          if (!norm) continue;
+          let acct = historyStore.accounts[norm];
+          if (!acct) {
+            acct = {
+              email: norm,
+              planName: String(row.plan_name || '').trim(),
+              knownPools: [],
+              events: [],
+              legacyHistory: [],
+              deletedIds: [],
+            };
+            historyStore.accounts[norm] = acct;
+          }
+          acct.events.push({
+            ts: Number(row.ts) || 0,
+            poolKey: String(row.pool_key || ''),
+            groupName: String(row.group_name || ''),
+            window: String(row.window || ''),
+            planName: String(row.plan_name || ''),
+            frac: Number(row.frac) || 0,
+            resetTs: Number(row.reset_ts) || 0,
+          });
+        }
+
+        const spanRows = db
+          .prepare('SELECT id, email, start_ts, end_ts FROM account_spans ORDER BY id ASC')
+          .all();
+        for (let i = 0; i < spanRows.length; i++) {
+          const row = spanRows[i];
+          const sp = {
+            email: String(row.email || ''),
+            startTs: Number(row.start_ts) || 0,
+            endTs: Number(row.end_ts) || 0,
+          };
+          historyStore.accountSpans.push(sp);
+          spanDbIds.set(sp, Number(row.id));
+        }
+      }
+    } catch (err) {
+      log(`[usage-stats] SQLite store init failed (fallback to in-memory): ${err?.message || err}`);
+      try {
+        db?.close?.();
+      } catch {}
+      db = null;
+      stmts = null;
+    }
   }
 
   let activeScanPromise = null;
 
-  function buildFileCachePayload() {
-    const filesObj = {};
-    for (const [k, v] of fileCache.entries()) filesObj[k] = v;
-    return { version: FILE_CACHE_VERSION, updatedAt: Date.now(), files: filesObj };
+  // 增量脏队列：快队列（配额新事件/账号变更/新区间，2s 落盘）与慢队列（会话缓存/活跃区间尾时顺延，30s 落盘）
+  const dirtyCacheFiles = new Set();
+  const dirtyAccounts = new Set();
+  const pendingEvents = [];
+  const pendingEventPrunes = new Map(); // normEmail -> cutoffTs
+  const pendingNewSpans = [];
+  const dirtyUpdatedSpans = new Set();
+  let pendingSpanPruneCutoff = 0;
+  let fastTimer = null;
+  let slowTimer = null;
+
+  function hasFastPending() {
+    return (
+      dirtyAccounts.size > 0 ||
+      pendingEvents.length > 0 ||
+      pendingEventPrunes.size > 0 ||
+      pendingNewSpans.length > 0 ||
+      pendingSpanPruneCutoff > 0
+    );
   }
 
-  // 串行 + 代数保护的防抖落盘器：避免并发异步 rename 乱序覆盖，同时保证退出 flushSync 立即作废在途旧写入并落盘未提交状态
-  function createJsonSaver(filePath, getData, { debounceMs = 1500, label = 'store' } = {}) {
-    let dirty = false;
-    let hasUncommitted = false;
-    let timer = null;
-    let inFlight = null;
-    let gen = 0;
+  function hasSlowPending() {
+    return dirtyCacheFiles.size > 0 || dirtyUpdatedSpans.size > 0;
+  }
 
-    const drainAsync = () => {
-      if (inFlight) return inFlight;
-      if (!filePath || !dirty) return Promise.resolve();
-      inFlight = (async () => {
-        while (dirty) {
-          dirty = false;
-          const writeGen = ++gen;
-          try {
-            const committed = await writeJsonAtomic(filePath, getData(), {
-              shouldCommit: () => writeGen === gen,
-            });
-            if (committed && writeGen === gen && !dirty) {
-              hasUncommitted = false;
-            }
-          } catch (err) {
-            log(`[usage-stats] ${label} write failed: ${err?.message || err}`);
+  function flushPendingWrites({ includeFast = true, includeSlow = true } = {}) {
+    if (!db || !stmts) {
+      if (includeFast) {
+        dirtyAccounts.clear();
+        pendingEvents.length = 0;
+        pendingEventPrunes.clear();
+        pendingNewSpans.length = 0;
+        pendingSpanPruneCutoff = 0;
+      }
+      if (includeSlow) {
+        dirtyCacheFiles.clear();
+        dirtyUpdatedSpans.clear();
+      }
+      return;
+    }
+    const runFast = includeFast && hasFastPending();
+    const runSlow = includeSlow && hasSlowPending();
+    if (!runFast && !runSlow) return;
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const insertedSpanIds = [];
+      if (runFast) {
+        for (const [norm, cutoff] of pendingEventPrunes.entries()) {
+          stmts.pruneEvents.run(norm, cutoff);
+        }
+        for (let i = 0; i < pendingEvents.length; i++) {
+          const { normEmail, ev } = pendingEvents[i];
+          stmts.insertEvent.run(
+            normEmail,
+            Number(ev.ts) || 0,
+            String(ev.poolKey || ''),
+            String(ev.groupName || ''),
+            String(ev.window || ''),
+            String(ev.planName || ''),
+            Number(ev.frac) || 0,
+            Number(ev.resetTs) || 0
+          );
+        }
+        for (const norm of dirtyAccounts) {
+          const acct = historyStore.accounts[norm];
+          if (!acct) continue;
+          stmts.upsertAccount.run(
+            norm,
+            String(acct.email || norm).trim(),
+            String(acct.planName || '').trim(),
+            JSON.stringify(Array.isArray(acct.knownPools) ? acct.knownPools : []),
+            JSON.stringify(Array.isArray(acct.legacyHistory) ? acct.legacyHistory : []),
+            JSON.stringify(Array.isArray(acct.deletedIds) ? acct.deletedIds : [])
+          );
+        }
+        if (pendingSpanPruneCutoff > 0) {
+          stmts.pruneSpans.run(pendingSpanPruneCutoff);
+        }
+        for (let i = 0; i < pendingNewSpans.length; i++) {
+          const sp = pendingNewSpans[i];
+          if (pendingSpanPruneCutoff > 0 && (Number(sp.endTs) || 0) < pendingSpanPruneCutoff) continue;
+          const info = stmts.insertSpan.run(
+            String(sp.email || ''),
+            Number(sp.startTs) || 0,
+            Number(sp.endTs) || 0
+          );
+          insertedSpanIds.push([sp, Number(info.lastInsertRowid)]);
+        }
+      }
+      if (runSlow) {
+        for (const sp of dirtyUpdatedSpans) {
+          const rowId = spanDbIds.get(sp);
+          if (rowId > 0) {
+            stmts.updateSpan.run(Number(sp.endTs) || 0, rowId);
           }
         }
-      })().finally(() => {
-        inFlight = null;
-        if (dirty && !timer) {
-          schedule();
+        for (const name of dirtyCacheFiles) {
+          const entry = fileCache.get(name);
+          if (entry) {
+            stmts.upsertCache.run(
+              name,
+              String(entry.sig || ''),
+              Number(entry.deletedAt) > 0 ? Math.round(Number(entry.deletedAt)) : 0,
+              JSON.stringify(Array.isArray(entry.records) ? entry.records : [])
+            );
+          } else {
+            stmts.deleteCache.run(name);
+          }
         }
-      });
-      return inFlight;
-    };
-
-    const schedule = () => {
-      dirty = true;
-      hasUncommitted = true;
-      gen += 1;
-      if (!filePath || timer || inFlight) return;
-      timer = setTimeout(() => {
-        timer = null;
-        if (!dirty) return;
-        void drainAsync();
-      }, debounceMs);
-      timer.unref?.();
-    };
-
-    const flushNowAsync = async () => {
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
       }
-      if (inFlight) {
-        await inFlight;
+      db.exec('COMMIT');
+      if (runFast) {
+        for (let i = 0; i < insertedSpanIds.length; i++) {
+          spanDbIds.set(insertedSpanIds[i][0], insertedSpanIds[i][1]);
+        }
+        dirtyAccounts.clear();
+        pendingEvents.length = 0;
+        pendingEventPrunes.clear();
+        pendingNewSpans.length = 0;
+        pendingSpanPruneCutoff = 0;
       }
-      if (dirty) {
-        await drainAsync();
+      if (runSlow) {
+        dirtyCacheFiles.clear();
+        dirtyUpdatedSpans.clear();
       }
-    };
-
-    const flushSync = () => {
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      gen += 1;
-      if (!dirty && !hasUncommitted) return;
-      dirty = false;
-      hasUncommitted = false;
-      writeJsonAtomicSync(filePath, getData());
-    };
-
-    return {
-      schedule,
-      flushNowAsync,
-      flushSync,
-      isDirty: () => dirty || hasUncommitted,
-    };
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {}
+      log(`[usage-stats] SQLite flush failed: ${err?.message || err}`);
+    }
   }
 
-  const historySaver = createJsonSaver(historyPath, () => historyStore, {
-    debounceMs: 1500,
-    label: 'history',
-  });
-  const cacheSaver = createJsonSaver(cachePath, buildFileCachePayload, {
-    debounceMs: 10_000,
-    label: 'cache',
-  });
+  function scheduleFastFlush() {
+    if (!db || fastTimer) return;
+    fastTimer = setTimeout(() => {
+      fastTimer = null;
+      flushPendingWrites({ includeFast: true, includeSlow: false });
+    }, 2_000);
+    fastTimer.unref?.();
+  }
+
+  function scheduleSlowFlush() {
+    if (!db || slowTimer) return;
+    slowTimer = setTimeout(() => {
+      slowTimer = null;
+      flushPendingWrites({ includeFast: true, includeSlow: true });
+    }, 30_000);
+    slowTimer.unref?.();
+  }
 
   // Monotonic sequence counters for zero-cost memoization of pure projections
   let ledgerSeq = 1;
@@ -1080,10 +1402,6 @@ export function createUsageStatsManager({
   let cachedDbEntries = [];
   let lastDirReadAt = 0;
   let lastFlushScanAt = 0;
-
-  if (migratedOnLoad && historyPath) {
-    writeJsonAtomicSync(historyPath, historyStore);
-  }
 
   function getExchangeRate() {
     const rate = Number(pricingManager?.exchangeRate?.rate);
@@ -1189,20 +1507,34 @@ export function createUsageStatsManager({
     return out;
   }
 
-  function scheduleHistorySave() {
-    historyStore.updatedAt = Date.now();
-    historySaver.schedule();
+  function flushSync({ close = false } = {}) {
+    if (fastTimer) {
+      clearTimeout(fastTimer);
+      fastTimer = null;
+    }
+    if (slowTimer) {
+      clearTimeout(slowTimer);
+      slowTimer = null;
+    }
+    flushPendingWrites({ includeFast: true, includeSlow: true });
+    if (close && db) {
+      try {
+        db.close();
+      } catch {}
+      db = null;
+      stmts = null;
+    }
   }
 
-  function flushSync() {
-    historySaver.flushSync();
-    cacheSaver.flushSync();
+  function close() {
+    flushSync({ close: true });
   }
 
   function ensureAccountBucket(email, planName = '') {
     const norm = normalizeEmail(email);
     if (!norm) return null;
     let acct = historyStore.accounts[norm];
+    let acctDirty = false;
     if (!acct || typeof acct !== 'object') {
       acct = {
         email: String(email || norm).trim(),
@@ -1213,13 +1545,26 @@ export function createUsageStatsManager({
         deletedIds: [],
       };
       historyStore.accounts[norm] = acct;
+      acctDirty = true;
     } else {
-      if (email) acct.email = String(email).trim();
-      if (planName) acct.planName = String(planName).trim();
+      const nextEmail = email ? String(email).trim() : '';
+      if (nextEmail && nextEmail !== acct.email) {
+        acct.email = nextEmail;
+        acctDirty = true;
+      }
+      const nextPlan = planName ? String(planName).trim() : '';
+      if (nextPlan && nextPlan !== acct.planName) {
+        acct.planName = nextPlan;
+        acctDirty = true;
+      }
       if (!Array.isArray(acct.knownPools)) acct.knownPools = [];
       if (!Array.isArray(acct.events)) acct.events = [];
       if (!Array.isArray(acct.legacyHistory)) acct.legacyHistory = [];
       if (!Array.isArray(acct.deletedIds)) acct.deletedIds = [];
+    }
+    if (acctDirty) {
+      dirtyAccounts.add(norm);
+      scheduleFastFlush();
     }
     return acct;
   }
@@ -1237,17 +1582,31 @@ export function createUsageStatsManager({
       if (nowMs > last.endTs) {
         last.endTs = nowMs;
         ledgerSeq += 1;
+        // 纯尾时顺延走 30s 慢队列按行 UPDATE，避免高频聊天时每 1.5s 刷盘
+        if (spanDbIds.has(last)) {
+          dirtyUpdatedSpans.add(last);
+        }
+        scheduleSlowFlush();
         return true;
       }
       return false;
     }
-    spans.push({ email: normEmail, startTs: nowMs, endTs: nowMs });
+    const created = { email: normEmail, startTs: nowMs, endTs: nowMs };
+    spans.push(created);
+    pendingNewSpans.push(created);
     // Prune old spans beyond retention window
     const cutoff = nowMs - EVENT_RETENTION_MS;
+    let pruned = false;
     while (spans.length > 0 && (Number(spans[0].endTs) || 0) < cutoff) {
-      spans.shift();
+      const removed = spans.shift();
+      dirtyUpdatedSpans.delete(removed);
+      pruned = true;
+    }
+    if (pruned && cutoff > pendingSpanPruneCutoff) {
+      pendingSpanPruneCutoff = cutoff;
     }
     ledgerSeq += 1;
+    scheduleFastFlush();
     return true;
   }
 
@@ -1284,7 +1643,8 @@ export function createUsageStatsManager({
     if (!parsed.ok) return false;
     fileCache.set(filename, { sig, records: parsed.records });
     cacheSeq += 1;
-    cacheSaver.schedule();
+    dirtyCacheFiles.add(filename);
+    scheduleSlowFlush();
     return true;
   }
 
@@ -1330,9 +1690,18 @@ export function createUsageStatsManager({
 
     const beforeLen = acct.events.length;
     acct.events = acct.events.filter((e) => (Number(e?.ts) || 0) >= cutoff);
-    if (acct.events.length !== beforeLen) {
+    const pruned = acct.events.length !== beforeLen;
+    if (pruned) {
       changed = true;
       ledgerSeq += 1;
+      const prevCutoff = pendingEventPrunes.get(normEmail) || 0;
+      if (cutoff > prevCutoff) {
+        pendingEventPrunes.set(normEmail, cutoff);
+      }
+    }
+    if (changed) {
+      dirtyAccounts.add(normEmail);
+      scheduleFastFlush();
     }
     return changed;
   }
@@ -1373,6 +1742,8 @@ export function createUsageStatsManager({
     const nextPools = [...poolSet];
     if (nextPools.length !== acct.knownPools.length) {
       acct.knownPools = nextPools;
+      dirtyAccounts.add(norm);
+      scheduleFastFlush();
       changed = true;
     }
 
@@ -1424,7 +1795,7 @@ export function createUsageStatsManager({
         }
 
         if (resetChanged || fracChanged || planChanged || heartbeatDue) {
-          acct.events.push({
+          const ev = {
             ts: nowMs,
             poolKey,
             groupName,
@@ -1432,7 +1803,10 @@ export function createUsageStatsManager({
             planName: effPlan,
             frac: clampedFrac,
             resetTs,
-          });
+          };
+          acct.events.push(ev);
+          pendingEvents.push({ normEmail: norm, ev });
+          scheduleFastFlush();
           ledgerSeq += 1;
           changed = true;
         }
@@ -1446,7 +1820,7 @@ export function createUsageStatsManager({
       changed = true;
     }
 
-    if (changed) scheduleHistorySave();
+    if (changed) historyStore.updatedAt = nowMs;
     return changed;
   }
 
@@ -1457,15 +1831,14 @@ export function createUsageStatsManager({
     if (!UUID_DB_RE.test(filename)) return false;
     const spanChanged = touchAccountSpan(norm, nowMs);
     const dbChanged = refreshSingleDbFile(filename, dbPath);
-    if (spanChanged) scheduleHistorySave();
     return spanChanged || dbChanged;
   }
 
   /**
-   * 3-tier priority rule for resolving displayed official full quota of a bucket:
-   * 1. Current cycle completed 100% -> 0%: current actual
-   * 2. Same-plan latest historical actual exists (+ drift override if live cost deviates > 25%)
-   * 3. Never completed 100% -> 0%: current live est (>= window threshold) -> latest historical est -> none
+   * 最新周期优先规则解析官方参考满额：
+   * 1. 本周期已完成 100% -> 0% 完整消耗：显示本周期实测；
+   * 2. 本周期已达到推算门槛（含干净样本达标的残缺推算）：直接显示本周期推算（偏差超 25% 标为疑似调额），同时附带同套餐上次实测供对照；
+   * 3. 本周期尚未达门槛：回退到同套餐最新一条有效历史记录（不区分实测/推算，按时间最新），避免陈旧实测永久锁死显示。
    */
   function resolveBucketCapacity(normEmail, acct, poolKey, win, currentPlanName = '', nowMs = Date.now()) {
     const rate = getExchangeRate();
@@ -1508,14 +1881,24 @@ export function createUsageStatsManager({
           cacheHitRate: curCacheHitRate,
           partial: estCalc.partial,
           badDeltaFrac: estCalc.badDeltaFrac,
+          segments: estCalc.segments,
         }
       : null;
 
-    // Tier 1: Current cycle completed full 100% -> 0%
+    const singleCleanSeg = (cycle) => {
+      const from = Number(cycle?.startFrac);
+      const to = Number(cycle?.minFrac ?? cycle?.endFrac);
+      return Number.isFinite(from) && Number.isFinite(to) && from > to
+        ? [{ kind: 'clean', from, to }]
+        : [];
+    };
+
+    // 1. 当前周期完整 100% -> 0% 实测
     if (cur && cur.completedFull && cur.startedFromFull && !cur.incomplete && curUsedTokens > 0 && curUsedUsd > 0) {
       return {
         status: 'actual',
         source: 'current-actual',
+        segments: singleCleanSeg(cur),
         fullUsd: curUsedUsd,
         fullCny: curUsedUsd * rate,
         fullTokens: curUsedTokens,
@@ -1525,6 +1908,7 @@ export function createUsageStatsManager({
         planName: cur.planName || effPlan,
         currentUsed,
         currentLiveEst: null,
+        lastActual: null,
         driftFromActual: null,
       };
     }
@@ -1542,74 +1926,42 @@ export function createUsageStatsManager({
           h.fullTokens > 0 &&
           planMatches(h)
       ) || null;
+    const lastActualRef = latestActual
+      ? {
+          usd: latestActual.fullUsd,
+          cny: latestActual.fullUsd * rate,
+          tokens: latestActual.fullTokens,
+          measuredAt: latestActual.endTs,
+        }
+      : null;
 
-    // Tier 2: Latest same-plan historical actual exists
-    if (latestActual) {
-      const actualCacheHit =
-        Number(latestActual.inputTokens) > 0
-          ? Number(latestActual.cachedInputTokens || 0) / Number(latestActual.inputTokens)
-          : 0;
-
+    // 2. 当前周期已有有效推算（完整或干净样本达标的残缺推算）：直接展示最新推算，并保留上次实测对照与调额偏差提醒
+    if (curLiveEst) {
       const exceededActual = Boolean(
-        cur && !cur.incomplete && latestActual.fullUsd > 0 && curUsedUsd > latestActual.fullUsd * 1.15 && cur.lastFrac > 0.05
+        latestActual &&
+          cur &&
+          !cur.incomplete &&
+          latestActual.fullUsd > 0 &&
+          curUsedUsd > latestActual.fullUsd * 1.15 &&
+          cur.lastFrac > 0.05
       );
       const costDiverged = Boolean(
-        curLiveEst &&
-          !curLiveEst.partial &&
-          curDelta >= DRIFT_MIN_DELTA_FRAC &&
+        latestActual &&
+          curLiveEst.deltaFrac >= DRIFT_MIN_DELTA_FRAC &&
           latestActual.fullUsd > 0 &&
           Math.abs(curLiveEst.usd - latestActual.fullUsd) / latestActual.fullUsd > DRIFT_COST_RATIO_THRESHOLD
       );
+      const isDrift = exceededActual || costDiverged;
+      const pctChange =
+        isDrift && latestActual.fullUsd > 0 ? (curLiveEst.usd - latestActual.fullUsd) / latestActual.fullUsd : 0;
 
-      if ((exceededActual || costDiverged) && curLiveEst) {
-        const pctChange =
-          latestActual.fullUsd > 0 ? (curLiveEst.usd - latestActual.fullUsd) / latestActual.fullUsd : 0;
-        return {
-          status: 'est',
-          source: 'drift-est',
-          fullUsd: curLiveEst.usd,
-          fullCny: curLiveEst.cny,
-          fullTokens: curLiveEst.tokens,
-          measuredAt: cur.lastSeenAt || nowMs,
-          cacheHitRate: curCacheHitRate,
-          deltaFrac: curDelta,
-          planName: effPlan,
-          currentUsed,
-          currentLiveEst: curLiveEst,
-          driftFromActual: {
-            prevUsd: latestActual.fullUsd,
-            prevCny: latestActual.fullUsd * rate,
-            prevTokens: latestActual.fullTokens,
-            prevMeasuredAt: latestActual.endTs,
-            pctChange,
-          },
-        };
-      }
-
-      return {
-        status: 'actual',
-        source: 'last-actual',
-        fullUsd: latestActual.fullUsd,
-        fullCny: latestActual.fullUsd * rate,
-        fullTokens: latestActual.fullTokens,
-        measuredAt: latestActual.endTs,
-        cacheHitRate: actualCacheHit,
-        deltaFrac: latestActual.deltaFrac,
-        planName: latestActual.planName || effPlan,
-        currentUsed,
-        currentLiveEst: curLiveEst,
-        driftFromActual: null,
-      };
-    }
-
-    // Tier 3a: Live estimate in current cycle (complete or clean-segment partial)
-    if (curLiveEst) {
       return {
         status: 'est',
-        source: curLiveEst.partial ? 'current-partial-est' : 'current-est',
+        source: isDrift ? 'drift-est' : curLiveEst.partial ? 'current-partial-est' : 'current-est',
         partialEst: Boolean(curLiveEst.partial),
         cleanDeltaFrac: curLiveEst.deltaFrac,
         badDeltaFrac: curLiveEst.badDeltaFrac || 0,
+        segments: curLiveEst.partial ? curLiveEst.segments || [] : singleCleanSeg(cur),
         fullUsd: curLiveEst.usd,
         fullCny: curLiveEst.cny,
         fullTokens: curLiveEst.tokens,
@@ -1619,45 +1971,77 @@ export function createUsageStatsManager({
         planName: effPlan,
         currentUsed,
         currentLiveEst: curLiveEst,
-        driftFromActual: null,
+        lastActual: lastActualRef,
+        driftFromActual: isDrift
+          ? {
+              prevUsd: latestActual.fullUsd,
+              prevCny: latestActual.fullUsd * rate,
+              prevTokens: latestActual.fullTokens,
+              prevMeasuredAt: latestActual.endTs,
+              pctChange,
+            }
+          : null,
       };
     }
 
-    // Tier 3b: Latest high-confidence historical estimate (prefer complete, then clean-segment partial)
-    const matchHistEst = (allowPartial) =>
+    // 3. 当前周期未达推算门槛：按时间最新取同套餐最近一条有效历史记录（实测或达标推算）
+    const latestHist =
       histList.find(
         (h) =>
           h.poolKey === poolKey &&
           h.window === win &&
-          h.mode === 'est' &&
-          (!h.incomplete || (allowPartial && h.partialEst)) &&
-          Number(h.cleanDeltaFrac || h.deltaFrac) >= minDeltaFrac &&
           h.fullUsd > 0 &&
           h.fullTokens > 0 &&
-          planMatches(h)
+          planMatches(h) &&
+          ((h.mode === 'actual' && !h.incomplete) ||
+            (h.mode === 'est' &&
+              (!h.incomplete || h.partialEst) &&
+              Number(h.cleanDeltaFrac || h.deltaFrac) >= minDeltaFrac))
       ) || null;
-    const latestHistEst = matchHistEst(false) || matchHistEst(true);
 
-    if (latestHistEst) {
+    if (latestHist) {
       const histCacheHit =
-        Number(latestHistEst.inputTokens) > 0
-          ? Number(latestHistEst.cachedInputTokens || 0) / Number(latestHistEst.inputTokens)
+        Number(latestHist.inputTokens) > 0
+          ? Number(latestHist.cachedInputTokens || 0) / Number(latestHist.inputTokens)
           : 0;
+      if (latestHist.mode === 'actual' && !latestHist.incomplete) {
+        return {
+          status: 'actual',
+          source: 'last-actual',
+          segments: singleCleanSeg(latestHist),
+          fullUsd: latestHist.fullUsd,
+          fullCny: latestHist.fullUsd * rate,
+          fullTokens: latestHist.fullTokens,
+          measuredAt: latestHist.endTs,
+          cacheHitRate: histCacheHit,
+          deltaFrac: latestHist.deltaFrac,
+          planName: latestHist.planName || effPlan,
+          currentUsed,
+          currentLiveEst: null,
+          lastActual: null,
+          driftFromActual: null,
+        };
+      }
       return {
         status: 'est',
-        source: latestHistEst.partialEst ? 'last-partial-est' : 'last-est',
-        partialEst: Boolean(latestHistEst.partialEst),
-        cleanDeltaFrac: Number(latestHistEst.cleanDeltaFrac || latestHistEst.deltaFrac) || 0,
-        badDeltaFrac: Number(latestHistEst.badDeltaFrac) || 0,
-        fullUsd: latestHistEst.fullUsd,
-        fullCny: latestHistEst.fullUsd * rate,
-        fullTokens: latestHistEst.fullTokens,
-        measuredAt: latestHistEst.endTs,
+        source: latestHist.partialEst ? 'last-partial-est' : 'last-est',
+        partialEst: Boolean(latestHist.partialEst),
+        cleanDeltaFrac: Number(latestHist.cleanDeltaFrac || latestHist.deltaFrac) || 0,
+        badDeltaFrac: Number(latestHist.badDeltaFrac) || 0,
+        segments:
+          latestHist.partialEst && Array.isArray(latestHist.segments)
+            ? latestHist.segments
+            : singleCleanSeg(latestHist),
+        fullUsd: latestHist.fullUsd,
+        fullCny: latestHist.fullUsd * rate,
+        fullTokens: latestHist.fullTokens,
+        measuredAt: latestHist.endTs,
         cacheHitRate: histCacheHit,
-        deltaFrac: latestHistEst.deltaFrac,
-        planName: latestHistEst.planName || effPlan,
+        deltaFrac: latestHist.deltaFrac,
+        planName: latestHist.planName || effPlan,
         currentUsed,
         currentLiveEst: null,
+        lastActual: lastActualRef,
         driftFromActual: null,
       };
     }
@@ -1674,6 +2058,7 @@ export function createUsageStatsManager({
       planName: effPlan,
       currentUsed,
       currentLiveEst: null,
+      lastActual: lastActualRef,
       driftFromActual: null,
     };
   }
@@ -1811,6 +2196,7 @@ export function createUsageStatsManager({
                 partialEst: true,
                 cleanDeltaFrac: estCalc.deltaFrac,
                 badDeltaFrac: estCalc.badDeltaFrac,
+                segments: estCalc.segments || [],
               }
             : {}),
           usedUsd,
@@ -1880,7 +2266,9 @@ export function createUsageStatsManager({
     }
     if (changed) {
       ledgerSeq += 1;
-      scheduleHistorySave();
+      historyStore.updatedAt = Date.now();
+      dirtyAccounts.add(norm);
+      scheduleFastFlush();
     }
     return changed;
   }
@@ -1908,13 +2296,16 @@ export function createUsageStatsManager({
         if (!liveSet.has(cachedName)) {
           if (!entry.deletedAt) {
             entry.deletedAt = now;
+            dirtyCacheFiles.add(cachedName);
             dirty = true;
           } else if (now - entry.deletedAt > DELETED_DB_RETENTION_MS) {
             fileCache.delete(cachedName);
+            dirtyCacheFiles.add(cachedName);
             dirty = true;
           }
         } else if (entry.deletedAt) {
           delete entry.deletedAt;
+          dirtyCacheFiles.add(cachedName);
           dirty = true;
         }
       }
@@ -1932,6 +2323,7 @@ export function createUsageStatsManager({
         const parsed = parseConversationUsageRecords(fullPath);
         if (parsed.ok) {
           fileCache.set(name, { sig, records: parsed.records });
+          dirtyCacheFiles.add(name);
           scanned += 1;
           dirty = true;
         }
@@ -1943,10 +2335,9 @@ export function createUsageStatsManager({
 
       if (dirty) {
         cacheSeq += 1;
-        cacheSaver.schedule();
       }
-      if (dirty || cacheSaver.isDirty()) {
-        await cacheSaver.flushNowAsync();
+      if (dirty || dirtyCacheFiles.size > 0) {
+        flushPendingWrites({ includeFast: true, includeSlow: true });
       }
       return { scanned, totalFiles: dbFiles.length };
     })().finally(() => {
@@ -2156,5 +2547,6 @@ export function createUsageStatsManager({
     queryTimeRangeStats,
     refreshUsageCache,
     flushSync,
+    close,
   };
 }

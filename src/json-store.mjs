@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import fsp from 'node:fs/promises';
 import path from 'node:path';
 
 function makeTmpPath(filePath) {
@@ -46,35 +45,4 @@ export function writeJsonAtomicSync(filePath, data, { mode = 0o600, pretty = tru
   if (!filePath) return;
   const text = pretty ? `${JSON.stringify(data, null, 2)}\n` : JSON.stringify(data);
   atomicWriteFileSync(filePath, text, { mode });
-}
-
-/**
- * 异步原子写入 JSON 文件（用于大数据缓存/历史持久化，不阻塞主事件循环）
- */
-export async function writeJsonAtomic(
-  filePath,
-  data,
-  { mode = 0o600, pretty = false, shouldCommit = null } = {}
-) {
-  if (!filePath) return false;
-  await fsp.mkdir(path.dirname(filePath), { recursive: true });
-  const tmpPath = makeTmpPath(filePath);
-  const text = pretty ? `${JSON.stringify(data, null, 2)}\n` : JSON.stringify(data);
-  try {
-    await fsp.writeFile(tmpPath, text, { encoding: 'utf8', mode });
-    if (process.platform !== 'win32' && mode != null) {
-      await fsp.chmod(tmpPath, mode);
-    }
-    if (typeof shouldCommit === 'function' && !shouldCommit()) {
-      await fsp.unlink(tmpPath).catch(() => {});
-      return false;
-    }
-    await fsp.rename(tmpPath, filePath);
-    return true;
-  } catch (err) {
-    try {
-      await fsp.unlink(tmpPath);
-    } catch {}
-    throw err;
-  }
 }

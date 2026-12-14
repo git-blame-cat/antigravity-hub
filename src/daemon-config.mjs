@@ -92,7 +92,7 @@ export function migrateLegacyStateDir(paths) {
   if (!nextDir || !legacyDir || nextDir === legacyDir) return { migrated: false, copied: 0 };
   if (!fs.existsSync(legacyDir)) return { migrated: false, copied: 0 };
 
-  const sentinelFiles = ['accounts.json', 'quota-history.json', 'usage-stats-cache.json', 'config.json'];
+  const sentinelFiles = ['accounts.json', 'usage-stats.db', 'quota-history.json', 'usage-stats-cache.json', 'config.json'];
   if (sentinelFiles.some((name) => fs.existsSync(path.join(nextDir, name)))) {
     return { migrated: false, copied: 0 };
   }

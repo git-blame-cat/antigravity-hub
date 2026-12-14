@@ -201,6 +201,7 @@ async function cmdVerify() {
               expression: `(() => ({
                 isHost: Boolean(window.__APP_CONFIG__?.productName === 'antigravity' || document.getElementById('antigravity.agentSidePanelInputBox')),
                 version: window.__aq_version || null,
+                hasRpc: typeof window.__aqRpc === 'function',
                 hasStyle: Boolean(document.getElementById('aq-style')),
                 hasContextChip: Boolean(document.getElementById('aq-context-chip')),
                 contextText: document.getElementById('aq-context-chip')?.textContent || '',
@@ -238,7 +239,10 @@ async function cmdVerify() {
   const compatOk = matchedEval?.compat ? matchedEval.compat.ok !== false : true;
   console.log(
     JSON.stringify(
-      { ok: Boolean(matchedEval?.version && matchedEval?.hasQuotaChip && compatOk), ...matchedEval },
+      {
+        ok: Boolean(matchedEval?.version && matchedEval?.hasRpc && matchedEval?.hasQuotaChip && compatOk),
+        ...matchedEval,
+      },
       null,
       2
     )
