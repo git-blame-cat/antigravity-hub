@@ -2735,7 +2735,7 @@ export function syncNativeSettingsModal() {
             <div class="flex items-center gap-1.5">
               <span>点击文件名默认打开方式</span>
             </div>
-            <span class="text-sm text-muted-foreground whitespace-pre-wrap">自动识别本机已安装的文本/代码软件，配置左键默认打开工具（右键始终可自选）。</span>
+            <span class="text-sm text-muted-foreground whitespace-pre-wrap">仅作用于文本/代码文件，配置左键默认打开工具；图片与会话报告保留内置预览，办公文档自动系统打开，安装包/二进制自动在文件管理器中定位（右键始终可自选）。</span>
           </div>
           <div class="shrink-0">
             <select class="aq-stg-select" data-aq-file-open-select="1" aria-label="点击文件名默认打开方式">${renderFileOpenSelectOptionsHtml()}</select>

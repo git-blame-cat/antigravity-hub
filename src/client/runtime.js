@@ -526,6 +526,8 @@ export function initRuntime(fromDcl = false, retryBoot = null) {
       };
     })(),
     fileCtxMenuTarget: null,
+    fileOpenTooltipTimer: null,
+    fileOpenTooltipAnchor: null,
     bypassFileClickInterceptOnce: false,
     fileToastTimer: null,
     uiPrefsLoaded: false,

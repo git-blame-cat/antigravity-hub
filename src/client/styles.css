@@ -3504,6 +3504,31 @@ html[data-aq-detached-chat="1"][data-aq-platform="mac"] [class*="@container/titl
   border: 1px solid rgba(255, 255, 255, 0.12);
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.5);
 }
+#aq-file-open-tooltip {
+  position: fixed;
+  z-index: 2147483647;
+  pointer-events: none;
+  white-space: nowrap;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font: 500 11.5px/1.3 var(--font-sans, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  background: rgba(24, 24, 27, 0.94);
+  color: #fafafa;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity 110ms ease, transform 110ms ease;
+}
+#aq-file-open-tooltip.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+:is(body.dark, body.theme-dark, html.dark, html[data-theme="dark"], html[data-ag-theme-mode="dark"]) #aq-file-open-tooltip {
+  background: rgba(39, 39, 42, 0.96);
+  color: #f4f4f5;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.5);
+}
 #aq-window-toast {
   position: fixed;
   top: 14px;

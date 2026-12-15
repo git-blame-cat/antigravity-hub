@@ -13,12 +13,11 @@ const FULL_START_THRESHOLD = 0.995;
 const DEPLETED_THRESHOLD = 0.015;
 const MIN_EST_DELTA_FRAC_5H = 0.1;
 const MIN_EST_DELTA_FRAC_WEEKLY = 0.05;
-const ZERO_LOCAL_DROP_THRESH_5H = 0.03;
-const ZERO_LOCAL_DROP_THRESH_WEEKLY = 0.015;
-const BYPASS_DROP_THRESH_5H = 0.05;
-const BYPASS_DROP_THRESH_WEEKLY = 0.03;
+const SEGMENT_IDLE_GAP_MS = 10 * 60 * 1000;
+const BAD_DROP_THRESH_5H = 0.03;
+const BAD_DROP_THRESH_WEEKLY = 0.015;
 const MIN_BYPASS_LOCAL_TOKENS = 50_000;
-const MIN_BYPASS_RATE_RATIO = 0.25;
+const MIN_BAD_RATE_RATIO = 0.35;
 const FLUSH_GRACE_MS = 30_000;
 const SPAN_MERGE_GAP_MS = 5 * 60 * 1000;
 const SPAN_EDGE_TOLERANCE_MS = 15_000;
@@ -468,24 +467,23 @@ export function projectAccountCycles({
     list.push(e);
   }
 
-  // Track baseline fullUsd per (poolKey, window, planName) from legacy records first
+  // 按时间顺序跟踪最近一次有效基准满额，避免旧高额基准永久锁死
   const baselineFullUsdByKey = new Map();
   const recordBaseline = (poolKey, win, planName, fullUsd) => {
     if (!(fullUsd > 0)) return;
     const k = `${poolKey}::${win}::${String(planName || '').trim()}`;
-    if (!baselineFullUsdByKey.has(k)) {
-      baselineFullUsdByKey.set(k, fullUsd);
-    }
+    baselineFullUsdByKey.set(k, fullUsd);
   };
-  for (let i = 0; i < legacyList.length; i++) {
-    const h = legacyList[i];
-    if (h.mode === 'actual' && !h.incomplete && Number(h.fullUsd) > 0) {
-      recordBaseline(h.poolKey, h.window, h.planName, Number(h.fullUsd));
-    }
-  }
-  for (let i = 0; i < legacyList.length; i++) {
-    const h = legacyList[i];
-    if (!h.incomplete && Number(h.deltaFrac) >= minEstDeltaForWindow(h.window) && Number(h.fullUsd) > 0) {
+  const legacyChronological = [...legacyList].sort(
+    (a, b) => (Number(a.endTs) || 0) - (Number(b.endTs) || 0)
+  );
+  for (let i = 0; i < legacyChronological.length; i++) {
+    const h = legacyChronological[i];
+    if (
+      !h.incomplete &&
+      Number(h.fullUsd) > 0 &&
+      (h.mode === 'actual' || Number(h.deltaFrac) >= minEstDeltaForWindow(h.window))
+    ) {
       recordBaseline(h.poolKey, h.window, h.planName, Number(h.fullUsd));
     }
   }
@@ -623,16 +621,12 @@ export function projectAccountCycles({
       const totals = sumRecordsInRange(poolRecs, startBound, endBound);
       const deltaFrac = Math.max(0, startFrac - minFrac);
 
-      // Pure timeline completeness check: isolate abnormal drops (missing/cross-device usage)
-      // into badDeltaFrac while keeping clean segments so partial estimation stays accurate.
-      const zeroThresh = win === 'weekly' ? ZERO_LOCAL_DROP_THRESH_WEEKLY : ZERO_LOCAL_DROP_THRESH_5H;
-      const bypassThresh = win === 'weekly' ? BYPASS_DROP_THRESH_WEEKLY : BYPASS_DROP_THRESH_5H;
+      // 按停顿 > 10 分钟将单调下降事件切成自然使用段（及跨停顿跳变段），
+      // 隔离跨机/离线欠记区间为 bad，同时保留干净段用于准确推算。
+      const badDropThresh = win === 'weekly' ? BAD_DROP_THRESH_WEEKLY : BAD_DROP_THRESH_5H;
       const baselineKey = `${poolKey}::${win}::${effPlan}`;
       const baselineFullUsd = baselineFullUsdByKey.get(baselineKey) || 0;
 
-      let anchorFrac = startFrac;
-      let consumedTokens = 0;
-      let consumedUsd = 0;
       let cleanDeltaFrac = 0;
       let cleanTokens = 0;
       let cleanUsd = 0;
@@ -649,56 +643,72 @@ export function projectAccountCycles({
       };
       const frontierEndTs = depletedEndTs || Number(lastEvt.ts) || nowMs;
 
+      // 提取单调下降前沿点，并按 > 10 分钟停顿切分成自然段
+      const dropPts = [];
+      let minFrontier = startFrac;
       for (let j = 0; j < evs.length; j++) {
-        const e = evs[j];
-        const eTs = Number(e.ts) || 0;
+        const eTs = Number(evs[j].ts) || 0;
         if (eTs > frontierEndTs) break;
-        const f = Number(e.frac);
-        if (f >= anchorFrac - 0.0005) continue;
-
-        const drop = anchorFrac - f;
-        const cumStrict = sumRecordsInRange(poolRecs, startBound, eTs);
-        const strictSegTokens = Math.max(0, cumStrict.tokens - consumedTokens);
-        const strictSegUsd = Math.max(0, cumStrict.usd - consumedUsd);
-
-        let segTokens = strictSegTokens;
-        let segUsd = strictSegUsd;
-        let usedGrace = false;
-        let cumWithGrace = null;
-        if (segTokens <= 0) {
-          cumWithGrace = sumRecordsInRange(poolRecs, startBound, eTs + FLUSH_GRACE_MS);
-          segTokens = Math.max(0, cumWithGrace.tokens - consumedTokens);
-          segUsd = Math.max(0, cumWithGrace.usd - consumedUsd);
-          usedGrace = segTokens > 0;
+        const f = Number(evs[j].frac);
+        if (f < minFrontier - 0.0005) {
+          dropPts.push({ ts: eTs, frac: f });
+          minFrontier = f;
         }
+      }
 
-        const settled = eTs < (Number(lastEvt.ts) || 0) || nowMs - eTs >= FLUSH_GRACE_MS;
-
-        if (segTokens > 0) {
-          const isBadBypass = Boolean(
-            drop > bypassThresh &&
-              settled &&
-              (segTokens < MIN_BYPASS_LOCAL_TOKENS ||
-                (baselineFullUsd > 0 && segUsd / drop < baselineFullUsd * MIN_BYPASS_RATE_RATIO))
-          );
-          if (isBadBypass) {
-            badDeltaFrac += drop;
-            pushSegment('bad', anchorFrac, f);
-          } else {
-            cleanDeltaFrac += drop;
-            cleanTokens += segTokens;
-            cleanUsd += segUsd;
-            pushSegment('clean', anchorFrac, f);
+      const rawSegs = [];
+      let segFromFrac = startFrac;
+      for (let j = 0; j < dropPts.length; j++) {
+        const pt = dropPts[j];
+        if (j > 0 && pt.ts - dropPts[j - 1].ts > SEGMENT_IDLE_GAP_MS) {
+          const prevPt = dropPts[j - 1];
+          if (segFromFrac - prevPt.frac > 0.0005) {
+            rawSegs.push({ fromFrac: segFromFrac, toFrac: prevPt.frac, toTs: prevPt.ts, isGapJump: false });
+            segFromFrac = prevPt.frac;
           }
-          consumedTokens = usedGrace ? cumWithGrace.tokens : cumStrict.tokens;
-          consumedUsd = usedGrace ? cumWithGrace.usd : cumStrict.usd;
-          anchorFrac = f;
-        } else if (drop > zeroThresh && settled) {
-          // Do NOT advance anchorFrac on small zero-token poll gaps so drips accumulate,
-          // but once a large unrecorded drop settles, isolate it into badDeltaFrac.
+          rawSegs.push({ fromFrac: segFromFrac, toFrac: pt.frac, toTs: pt.ts, isGapJump: true });
+          segFromFrac = pt.frac;
+        }
+      }
+      if (dropPts.length > 0) {
+        const tailPt = dropPts[dropPts.length - 1];
+        if (segFromFrac - tailPt.frac > 0.0005) {
+          rawSegs.push({ fromFrac: segFromFrac, toFrac: tailPt.frac, toTs: tailPt.ts, isGapJump: false });
+        }
+      }
+
+      let consumedTokens = 0;
+      let consumedUsd = 0;
+      for (let j = 0; j < rawSegs.length; j++) {
+        const seg = rawSegs[j];
+        const drop = seg.fromFrac - seg.toFrac;
+        const isLast = j === rawSegs.length - 1;
+        const nextTs = isLast ? Infinity : rawSegs[j + 1].toTs;
+        // 活跃段尾承接 +30s 落盘尾账；跨停顿跳变段绝不向切回之后借 +30s，避免新对话洗白离线空洞
+        const segEndTs = seg.isGapJump
+          ? Math.min(seg.toTs, endBound)
+          : Math.min(seg.toTs + FLUSH_GRACE_MS, endBound, nextTs - 1);
+        const cum = sumRecordsInRange(poolRecs, startBound, segEndTs);
+        const segTokens = Math.max(0, cum.tokens - consumedTokens);
+        const segUsd = Math.max(0, cum.usd - consumedUsd);
+        consumedTokens = cum.tokens;
+        consumedUsd = cum.usd;
+
+        const settled = !isLast || nowMs - seg.toTs >= FLUSH_GRACE_MS;
+        const isBad = Boolean(
+          settled &&
+            drop >= badDropThresh &&
+            (segTokens < MIN_BYPASS_LOCAL_TOKENS ||
+              (baselineFullUsd > 0 && segUsd / drop < baselineFullUsd * MIN_BAD_RATE_RATIO))
+        );
+        if (isBad) {
           badDeltaFrac += drop;
-          pushSegment('bad', anchorFrac, f);
-          anchorFrac = f;
+          pushSegment('bad', seg.fromFrac, seg.toFrac);
+        } else {
+          cleanDeltaFrac += drop;
+          cleanTokens += segTokens;
+          cleanUsd += segUsd;
+          pushSegment('clean', seg.fromFrac, seg.toFrac);
         }
       }
 
@@ -733,7 +743,12 @@ export function projectAccountCycles({
             ? Math.round(totals.tokens / deltaFrac)
             : 0;
 
-      if (!incomplete && (isActual || deltaFrac >= minEstDeltaForWindow(win)) && fullUsd > 0) {
+      const baselineMinClean = win === 'weekly' ? 0.15 : 0.3;
+      if (
+        fullUsd > 0 &&
+        ((!incomplete && (isActual || deltaFrac >= minEstDeltaForWindow(win))) ||
+          (hasCleanPartialEst && cleanDeltaFrac >= baselineMinClean))
+      ) {
         recordBaseline(poolKey, win, effPlan, fullUsd);
       }
 

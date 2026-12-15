@@ -821,6 +821,24 @@ export function buildRevealInFileManagerSpec(filePath, platform = process.platfo
   return { command: 'xdg-open', args: [path.posix.dirname(filePath)] };
 }
 
+// 安装包与可执行文件后缀：禁止直接调用系统默认打开触发执行，统一降级为文件管理器定位
+const UNSAFE_SYSTEM_OPEN_EXT_RE =
+  /\.(?:dmg|pkg|mpkg|app|exe|msi|msp|msix|appx|bat|cmd|com|scr|vbs|vbe|jse|wsf|wsh|ps1|apk|xapk|aab|ipa|deb|rpm|appimage|run|command)$/i;
+
+/**
+ * 构造调用系统默认关联程序打开本地文件的启动描述（不经由 Shell 解析，避免命令注入）。
+ */
+export function buildSystemDefaultOpenSpec(filePath, platform = process.platform) {
+  if (!filePath) return null;
+  if (platform === 'darwin') {
+    return { command: '/usr/bin/open', args: [filePath] };
+  }
+  if (platform === 'win32') {
+    return { command: 'explorer.exe', args: [filePath] };
+  }
+  return { command: 'xdg-open', args: [filePath] };
+}
+
 function spawnDetachedSpec(spec, spawnFn = spawn) {
   return new Promise((resolve) => {
     try {
@@ -890,6 +908,16 @@ export async function executeExternalFileAction(
   if (action === 'reveal') {
     const spec = buildRevealInFileManagerSpec(parsed.filePath, platform);
     if (!spec) return { ok: false, error: '当前系统不支持定位文件' };
+    return spawnDetachedSpec(spec, deps.spawnFn);
+  }
+
+  if (action === 'system-open') {
+    const cleanPath = parsed.filePath.replace(/[\\/]+$/, '');
+    const isUnsafeExec = UNSAFE_SYSTEM_OPEN_EXT_RE.test(cleanPath);
+    const spec = isUnsafeExec
+      ? buildRevealInFileManagerSpec(parsed.filePath, platform)
+      : buildSystemDefaultOpenSpec(parsed.filePath, platform);
+    if (!spec) return { ok: false, error: '当前系统不支持打开该文件' };
     return spawnDetachedSpec(spec, deps.spawnFn);
   }
 

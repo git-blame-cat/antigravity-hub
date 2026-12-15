@@ -323,6 +323,7 @@ export function renderQuotaChipContent(partsArg = null) {
   const groups = filterVisibleQuotaGroups(state.quotaData?.groups || [], { fallbackToAll: true });
   const activeGroup = groups.length > 0 ? matchQuotaGroup(groups, state.selectedModelLabel) : null;
   const { fiveHour, weekly } = activeGroup ? extractQuotaBuckets(activeGroup) : { fiveHour: null, weekly: null };
+  const weeklyDepleted = Boolean(weekly && Number(weekly.remainingFraction) < 0.015);
   const ctx = getActiveContext();
 
   let nextHtml;
@@ -333,7 +334,7 @@ export function renderQuotaChipContent(partsArg = null) {
         updateDotHtml;
     } else {
       const quotaParts = [];
-      if (fiveHour) {
+      if (fiveHour && !weeklyDepleted) {
         quotaParts.push(
           `<span class="${quotaLevelClass(fiveHour.remainingFraction)}">${formatRemainingPercent(fiveHour.remainingFraction)}</span>`
         );
@@ -357,7 +358,7 @@ export function renderQuotaChipContent(partsArg = null) {
             minVisible: true,
           }
         : null;
-    const primaryRing = toQuotaRing(fiveHour || weekly);
+    const primaryRing = toQuotaRing((!weeklyDepleted && fiveHour) || weekly);
     if (nextModeAttr === 'single' && ctx) {
       const ctxRing = {
         ratio: ctx.usedTokens / ctx.maxTokens,
@@ -373,6 +374,22 @@ export function renderQuotaChipContent(partsArg = null) {
     chip.__aqLastHtml = nextHtml;
     chip.innerHTML = nextHtml;
   }
+}
+
+/**
+ * 纯展示层桶列表整理：当周额度已耗尽（未过期且 < 1.5%）时只保留周 0% 行，隐藏残余 5h 桶；不影响唤醒与统计逻辑。
+ */
+function orderDisplayQuotaBuckets(rawBuckets, { markExpired = false, nowMs = Date.now() } = {}) {
+  const ordered = orderQuotaBuckets(rawBuckets);
+  const { fiveHour, weekly } = extractQuotaBuckets({ buckets: ordered });
+  if (!fiveHour || !weekly) return ordered;
+  const wkResetTs = Date.parse(String(weekly.resetTime || '').trim());
+  const wkExpired = markExpired && Number.isFinite(wkResetTs) && wkResetTs <= nowMs;
+  const wkFrac = Number(weekly.remainingFraction);
+  if (!wkExpired && Number.isFinite(wkFrac) && wkFrac < 0.015) {
+    return ordered.filter((b) => b !== fiveHour);
+  }
+  return ordered;
 }
 
 function renderQuotaBucketRow(b, { markExpired = false, nowMs = Date.now() } = {}) {
@@ -689,13 +706,13 @@ export function showQuotaTooltip(chipEl) {
   } else {
     const blocks = groups.map((g) => {
       const isMatched = Boolean(activeGroup && g.displayName === activeGroup.displayName);
-      const buckets = orderQuotaBuckets(g.buckets);
+      const buckets = orderDisplayQuotaBuckets(g.buckets, { nowMs });
       const kaPlan = classifyQuotaGroupKeepAlive(g);
       const poolKey = kaPlan?.poolKey || '';
       const poolCfg = poolKey ? state.keepAliveState?.pools?.[poolKey] || null : null;
       const kaEnabled = Boolean(poolCfg?.enabled);
       const kaRunning = Boolean(poolKey && (state.keepAliveRunningPools.has(poolKey) || poolCfg?.inFlight));
-      const bucketHtml = buckets.map((b) => renderQuotaBucketRow(b, { nowMs: Date.now() })).join('');
+      const bucketHtml = buckets.map((b) => renderQuotaBucketRow(b, { nowMs })).join('');
 
       const kaTitle = buildKeepAliveToggleTitle(g, kaPlan, poolCfg, kaEnabled, kaRunning);
       const kaToggleHtml = kaPlan
@@ -1789,7 +1806,7 @@ function showAccountQuotaTooltip(acctId, anchorRow) {
     `;
   } else {
     const blocks = groups.map((g) => {
-      const buckets = orderQuotaBuckets(g.buckets);
+      const buckets = orderDisplayQuotaBuckets(g.buckets, { markExpired: !isCur, nowMs });
       const bucketHtml = buckets
         .map((b) => renderQuotaBucketRow(b, { markExpired: !isCur, nowMs }))
         .join('');

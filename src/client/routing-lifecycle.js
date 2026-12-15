@@ -6,9 +6,12 @@ import {
   closeFileCtxMenu,
   closeKeySettingsModal,
   getEffectiveFileOpenDefault,
+  hideFileOpenTooltip,
   openFileCtxMenu,
   requestDetachConversation,
   resolveFileTargetFromNode,
+  revealFileTargetInSystem,
+  scheduleFileOpenTooltip,
   scheduleHostCompatibilityCheck,
   setFileOpenDefaultPref,
   setQuotaColorThemePref,
@@ -18,6 +21,7 @@ import {
   syncFileOpenDefaultControlsInPlace,
   syncTitlebarDetachButton,
   triggerExternalFileOpen,
+  triggerSystemFileOpen,
 } from './compat-window-files.js';
 import {
   TURN_CHROME_SELECTOR,
@@ -1795,7 +1799,7 @@ export function startLifecycle() {
   injectStyles();
 
   const SELF_MUTATION_IGNORE_SELECTOR =
-    '[data-aq-turn-usage], [data-aq-thinking-btn], [data-aq-thinking-card], [data-aq-native-menu-ext], [data-aq-settings-ext], [data-aq-proj-card], [data-aq-row-grp-btn], [data-aq-titlebar-detach-btn], [data-aq-slim-thumb], .aq-conv-width-resizer, #aq-context-chip, #aq-quota-chip, #aq-context-tooltip, #aq-quota-tooltip, #aq-acct-quota-tooltip, #aq-qcap-tooltip, #aq-key-settings-modal, #aq-usage-stats-modal, #aq-batch-wake-panel, #aq-batch-toast, #aq-file-toast, #aq-window-toast, #aq-compat-fallback-pill, #aq-titlebar-tooltip, #aq-turn-tooltip, #aq-sidebar-tabs, #aq-conv-groups, #aq-group-menu, #aq-grp-ctx-menu, #aq-file-ctx-menu, #aq-conv-drag-ghost';
+    '[data-aq-turn-usage], [data-aq-thinking-btn], [data-aq-thinking-card], [data-aq-native-menu-ext], [data-aq-settings-ext], [data-aq-proj-card], [data-aq-row-grp-btn], [data-aq-titlebar-detach-btn], [data-aq-slim-thumb], .aq-conv-width-resizer, #aq-context-chip, #aq-quota-chip, #aq-context-tooltip, #aq-quota-tooltip, #aq-acct-quota-tooltip, #aq-qcap-tooltip, #aq-key-settings-modal, #aq-usage-stats-modal, #aq-batch-wake-panel, #aq-batch-toast, #aq-file-toast, #aq-window-toast, #aq-compat-fallback-pill, #aq-titlebar-tooltip, #aq-file-open-tooltip, #aq-turn-tooltip, #aq-sidebar-tabs, #aq-conv-groups, #aq-group-menu, #aq-grp-ctx-menu, #aq-file-ctx-menu, #aq-conv-drag-ghost';
 
   const POPUP_CHROME_SELECTOR = [
     '.settings-modal-container',
@@ -2037,6 +2041,7 @@ export function startLifecycle() {
   };
   const onDocPointerDown = (ev) => {
     if (!isInstanceAlive()) return;
+    hideFileOpenTooltip();
     const t = ev.target;
     if (t?.closest?.('.bg-sidebar, #aq-conv-groups')) {
       snapshotActiveConversationScrollBeforeLeave();
@@ -2615,6 +2620,7 @@ export function startLifecycle() {
   const onWinBlur = () => {
     closeGroupCtxMenu();
     closeFileCtxMenu();
+    hideFileOpenTooltip();
     if (state.acctDrag) cleanupAccountDrag();
     if (state.convWidthDrag) cleanupConversationWidthDrag();
     if (state.groupResizeDrag) cleanupGroupResizeDrag();
@@ -2708,25 +2714,26 @@ export function startLifecycle() {
       !ev.shiftKey &&
       !ev.altKey
     ) {
-      const defMode = getEffectiveFileOpenDefault();
-      if (defMode !== 'builtin') {
-        const fileTarget = resolveFileTargetFromNode(ev.target);
-        if (
-          fileTarget &&
-          !fileTarget.isArtifactCard &&
-          !fileTarget.isReviewRow &&
-          !fileTarget.isBreadcrumb &&
-          !fileTarget.isDirectory
-        ) {
-          const innerBtn = ev.target?.closest?.('button');
-          if (!innerBtn || innerBtn === fileTarget.element || !fileTarget.element.contains(innerBtn)) {
-            ev.preventDefault();
-            ev.stopPropagation();
-            if (typeof ev.stopImmediatePropagation === 'function') {
-              ev.stopImmediatePropagation();
-            }
-            triggerExternalFileOpen(defMode, fileTarget);
+      const fileTarget = resolveFileTargetFromNode(ev.target);
+      if (isActionableFileClickTarget(fileTarget, ev.target)) {
+        const defMode = getEffectiveFileOpenDefault();
+        const kind = fileTarget.fileKind;
+        let handledAction = null;
+        if (kind === 'text' && defMode !== 'builtin') {
+          handledAction = () => triggerExternalFileOpen(defMode, fileTarget);
+        } else if (kind === 'office') {
+          handledAction = () => triggerSystemFileOpen(fileTarget);
+        } else if (kind === 'reveal') {
+          handledAction = () => revealFileTargetInSystem(fileTarget);
+        }
+        // kind === 'preview'（图片/PDF/音视频/brain 会话产物）或内置模式文本直接放行给 Antigravity 原生处理
+        if (handledAction) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (typeof ev.stopImmediatePropagation === 'function') {
+            ev.stopImmediatePropagation();
           }
+          handledAction();
         }
       }
     }
@@ -2746,6 +2753,7 @@ export function startLifecycle() {
   };
   const onDocScrollCapture = (ev) => {
     if (!isInstanceAlive()) return;
+    hideFileOpenTooltip();
     const t = ev.target;
     if (!t || t.nodeType !== 1 || t.getAttribute?.('data-testid') !== 'autoscroll-viewport') return;
     if (t.firstElementChild?.firstElementChild?.style?.minHeight) {
@@ -2760,6 +2768,7 @@ export function startLifecycle() {
   };
   const onDocWheelOrTouchCapture = (ev) => {
     if (!isInstanceAlive()) return;
+    hideFileOpenTooltip();
     const host = ev.target?.closest?.('[data-autoscroll-overlay-host]');
     const vp =
       ev.target?.closest?.('[data-testid="autoscroll-viewport"]') ||
@@ -2875,6 +2884,52 @@ export function startLifecycle() {
       ensureMentionProvidersPatched();
     }
   };
+  const isActionableFileClickTarget = (fileTarget, rawTarget) => {
+    if (
+      !fileTarget ||
+      fileTarget.isArtifactCard ||
+      fileTarget.isReviewRow ||
+      fileTarget.isBreadcrumb ||
+      fileTarget.isDirectory
+    ) {
+      return false;
+    }
+    const innerBtn = rawTarget?.closest?.('button');
+    return !innerBtn || innerBtn === fileTarget.element || !fileTarget.element.contains(innerBtn);
+  };
+  const onDocPointerOverCapture = (ev) => {
+    if (!isInstanceAlive() || ev.pointerType === 'touch') return;
+    if (state.fileCtxMenuTarget) return;
+    const rawEl = ev.target?.nodeType === 1 ? ev.target : ev.target?.parentElement;
+    if (!rawEl) return;
+    // 指针仍在当前已悬停链接内部子元素移动且未进入嵌套辅助按钮时直接短路，零 DOM 链扫描
+    if (
+      state.fileOpenTooltipAnchor &&
+      typeof state.fileOpenTooltipAnchor.contains === 'function' &&
+      state.fileOpenTooltipAnchor.contains(rawEl)
+    ) {
+      const innerBtn = rawEl.closest?.('button');
+      if (!innerBtn || innerBtn === state.fileOpenTooltipAnchor || !state.fileOpenTooltipAnchor.contains(innerBtn)) {
+        return;
+      }
+      hideFileOpenTooltip();
+      return;
+    }
+    const fileTarget = resolveFileTargetFromNode(rawEl);
+    if (isActionableFileClickTarget(fileTarget, rawEl)) {
+      scheduleFileOpenTooltip(fileTarget);
+    } else if (state.fileOpenTooltipAnchor) {
+      hideFileOpenTooltip();
+    }
+  };
+  const onDocPointerOutCapture = (ev) => {
+    if (!state.fileOpenTooltipAnchor) return;
+    const rel = ev.relatedTarget;
+    if (rel && typeof state.fileOpenTooltipAnchor.contains === 'function' && state.fileOpenTooltipAnchor.contains(rel)) {
+      return;
+    }
+    hideFileOpenTooltip();
+  };
   const onWinFocus = () => {
     if (!isInstanceAlive()) return;
     window.__aqLastFocusAt = Date.now();
@@ -2893,6 +2948,8 @@ export function startLifecycle() {
   registerGlobalListener(document, 'visibilitychange', onVisChange);
   registerGlobalListener(document, 'contextmenu', onDocContextMenuCapture, true);
   registerGlobalListener(document, 'pointerdown', onDocPointerDown, true);
+  registerGlobalListener(document, 'pointerover', onDocPointerOverCapture, { capture: true, passive: true });
+  registerGlobalListener(document, 'pointerout', onDocPointerOutCapture, { capture: true, passive: true });
   registerGlobalListener(document, 'scroll', onDocScrollCapture, { capture: true, passive: true });
   registerGlobalListener(document, 'wheel', onDocWheelOrTouchCapture, { capture: true, passive: true });
   registerGlobalListener(document, 'touchstart', onDocWheelOrTouchCapture, { capture: true, passive: true });
@@ -3013,6 +3070,7 @@ export function startLifecycle() {
       closeGroupMenu();
       closeGroupCtxMenu();
       closeFileCtxMenu();
+      hideFileOpenTooltip();
     } catch {}
     document.documentElement.classList.remove('bleed-contain');
     document.documentElement.style.removeProperty('--aq-conv-max-width');
@@ -3061,6 +3119,7 @@ export function startLifecycle() {
     document.getElementById('aq-batch-wake-panel')?.remove();
     document.getElementById('aq-batch-toast')?.remove();
     document.getElementById('aq-file-toast')?.remove();
+    document.getElementById('aq-file-open-tooltip')?.remove();
     clearWindowActionToast();
     if (state.quota401RetryTimer) {
       clearTimeout(state.quota401RetryTimer);

@@ -586,7 +586,9 @@ export function resolveGeminiQuotaAvailability(quota, { isCurrent = false, nowMs
 
   const formatBucketPct = (info) =>
     info ? formatRemainingPercent(info.expired ? 1 : info.frac) : '';
-  const displayedInfos = [fiveHourInfo, weeklyInfo].filter(Boolean);
+  // 周额度已耗尽（未过期且 < 1.5%）时统一只展示周 0%，与服务端归零后撤掉 5h 桶的视觉保持一致
+  const weeklyDepleted = Boolean(weeklyInfo && !weeklyInfo.expired && weeklyInfo.frac < 0.015);
+  const displayedInfos = weeklyDepleted ? [weeklyInfo] : [fiveHourInfo, weeklyInfo].filter(Boolean);
   const badgeInfos = displayedInfos.length > 0 ? displayedInfos : firstInfo ? [firstInfo] : [];
   const bucketBadges = badgeInfos.map((info) => {
     const effectiveFrac = info.expired ? 1 : info.frac;
@@ -603,15 +605,19 @@ export function resolveGeminiQuotaAvailability(quota, { isCurrent = false, nowMs
       : bucketBadges.some((b) => b.tone === 'warn')
         ? 'warn'
         : 'ok';
-  const quotaParts = [
-    formatBucketPct(fiveHourInfo),
-    formatBucketPct(weeklyInfo),
-    ...(fiveHourInfo || weeklyInfo ? [] : parts),
-  ].filter(Boolean);
+  const quotaParts = weeklyDepleted
+    ? [formatBucketPct(weeklyInfo)].filter(Boolean)
+    : [
+        formatBucketPct(fiveHourInfo),
+        formatBucketPct(weeklyInfo),
+        ...(fiveHourInfo || weeklyInfo ? [] : parts),
+      ].filter(Boolean);
 
-  const fiveHourFrac = fiveHourInfo
-    ? Math.max(0, Math.min(1, fiveHourInfo.expired ? 1 : fiveHourInfo.frac))
-    : null;
+  const fiveHourFrac = weeklyDepleted
+    ? 0
+    : fiveHourInfo
+      ? Math.max(0, Math.min(1, fiveHourInfo.expired ? 1 : fiveHourInfo.frac))
+      : null;
   const weeklyFrac = weeklyInfo
     ? Math.max(0, Math.min(1, weeklyInfo.expired ? 1 : weeklyInfo.frac))
     : null;

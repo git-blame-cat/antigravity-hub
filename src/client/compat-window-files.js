@@ -935,12 +935,123 @@ function parseFileUriForClient(rawUri) {
 }
 
 const FILE_TARGET_SKIP_SELECTOR =
-  '#aq-conv-groups, #aq-group-menu, #aq-grp-ctx-menu, #aq-file-ctx-menu, #aq-key-settings-modal, #aq-usage-stats-modal, #aq-quota-tooltip, #aq-acct-quota-tooltip, #aq-qcap-tooltip, #aq-context-tooltip, #aq-turn-tooltip, .settings-modal-container, [data-aq-settings-ext], [data-lexical-editor]';
+  '#aq-conv-groups, #aq-group-menu, #aq-grp-ctx-menu, #aq-file-ctx-menu, #aq-file-open-tooltip, #aq-key-settings-modal, #aq-usage-stats-modal, #aq-quota-tooltip, #aq-acct-quota-tooltip, #aq-qcap-tooltip, #aq-context-tooltip, #aq-turn-tooltip, .settings-modal-container, [data-aq-settings-ext], [data-lexical-editor]';
+
+// 1. 内置预览类（图片、PDF、音视频）：默认放行给 Antigravity 内置预览
+const BUILTIN_PREVIEW_EXTS = new Set([
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'icns', 'heic', 'heif', 'avif', 'tif', 'tiff',
+  'svg', 'pdf',
+  'mp4', 'mov', 'webm', 'm4v', 'mkv', 'avi', 'mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac',
+]);
+
+// 2. 办公文档类：Antigravity 内置不擅长预览，左键直接调用系统默认程序打开
+const OFFICE_DOC_EXTS = new Set([
+  'doc', 'docx', 'xls', 'xlsx', 'xlsm', 'xlsb', 'ppt', 'pptx',
+  'odt', 'ods', 'odp', 'pages', 'numbers', 'key', 'rtf', 'epub',
+]);
+
+// 3. 文本 / 代码 / 配置白名单：仅此类由外部代码/文本编辑器接管
+const TEXT_CODE_EXTS = new Set([
+  'txt', 'md', 'markdown', 'mdx', 'rst', 'adoc', 'tex', 'log', 'csv', 'tsv',
+  'json', 'jsonc', 'json5', 'jsonl', 'ndjson', 'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf', 'config',
+  'properties', 'prop', 'env', 'xml', 'xsd', 'xsl', 'plist',
+  'html', 'htm', 'xhtml', 'css', 'scss', 'sass', 'less', 'styl',
+  'js', 'mjs', 'cjs', 'jsx', 'ts', 'mts', 'cts', 'tsx', 'vue', 'svelte', 'astro', 'dts', 'map',
+  'java', 'kt', 'kts', 'scala', 'groovy', 'gradle', 'clj', 'cljs',
+  'py', 'pyi', 'pyw', 'rb', 'php', 'go', 'rs', 'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'hxx',
+  'cs', 'fs', 'swift', 'm', 'mm', 'dart', 'lua', 'r', 'pl', 'pm', 'ex', 'exs', 'erl', 'hs', 'zig', 'nim', 'v', 'jl',
+  'sh', 'bash', 'zsh', 'fish', 'ksh', 'ps1', 'psm1', 'bat', 'cmd',
+  'sql', 'graphql', 'gql', 'proto', 'pbtxt', 'thrift', 'avsc',
+  'dockerfile', 'makefile', 'mk', 'cmake', 'ninja', 'tf', 'tfvars', 'hcl', 'nix', 'vim',
+  'diff', 'patch', 'lock', 'http', 'rest', 'reg', 'inf', 'service', 'socket', 'timer', 'desktop',
+  'editorconfig', 'gitignore', 'gitattributes', 'dockerignore', 'npmrc', 'yarnrc', 'nvmrc',
+  'bashrc', 'zshrc', 'profile', 'zprofile', 'sshconfig',
+]);
+
+// 常见无后缀纯文本/构建文件名
+const TEXT_BASENAMES = new Set([
+  'makefile', 'gnumakefile', 'dockerfile', 'containerfile', 'jenkinsfile', 'vagrantfile',
+  'procfile', 'brewfile', 'podfile', 'gemfile', 'rakefile', 'fastfile', 'appfile', 'matchfile',
+  'guardfile', 'caddyfile', 'justfile', 'taskfile', 'earthfile', 'tiltfile', 'cmakelists',
+  'readme', 'license', 'licence', 'copying', 'authors', 'contributors', 'notice', 'changelog',
+  'history', 'news', 'todo', 'codeowners', 'owners', 'hosts', 'fstab', 'passwd',
+]);
+
+// 安装包与可执行文件：禁止系统直接执行，仅定位显示
+const PACKAGE_EXEC_EXTS = new Set([
+  'dmg', 'pkg', 'mpkg', 'app', 'exe', 'msi', 'msp', 'msix', 'appx',
+  'bat', 'cmd', 'com', 'scr', 'vbs', 'vbe', 'jse', 'wsf', 'wsh', 'ps1',
+  'apk', 'xapk', 'aab', 'ipa', 'deb', 'rpm', 'appimage', 'run', 'command',
+]);
+
+/**
+ * 统一本地文件四类分流判定（左键路由与右键菜单共用）：
+ * - 'text': 代码/纯文本/配置，走所选外部编辑器
+ * - 'preview': 图片/PDF/音视频/Antigravity brain 会话产物，放行给内置预览
+ * - 'office': 办公文档，用系统默认程序打开
+ * - 'reveal': 安装包/压缩包/二进制等，直接在文件管理器中定位显示
+ */
+function classifyLocalFileTarget(localPath, { line = null, isDirectory = false } = {}) {
+  if (isDirectory) {
+    return {
+      fileKind: 'dir',
+      isTextEditable: false,
+      isBrainArtifact: false,
+      isUnsafePackage: false,
+    };
+  }
+  const norm = String(localPath || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const isBrainArtifact = /(?:^|\/)\.gemini\/antigravity\/brain\/[^/]+\//i.test(norm);
+  const slashIdx = norm.lastIndexOf('/');
+  const baseName = slashIdx >= 0 ? norm.slice(slashIdx + 1) : norm;
+  const baseLower = baseName.toLowerCase();
+  const dotIdx = baseLower.lastIndexOf('.');
+  const ext = dotIdx > 0 && dotIdx < baseLower.length - 1 ? baseLower.slice(dotIdx + 1) : '';
+
+  const isKnownDotfileText =
+    baseLower.startsWith('.') &&
+    baseLower !== '.ds_store' &&
+    (!ext || TEXT_CODE_EXTS.has(ext) || baseLower.startsWith('.env.'));
+  const isTextByName =
+    Boolean(ext && TEXT_CODE_EXTS.has(ext)) ||
+    (!ext && TEXT_BASENAMES.has(baseLower)) ||
+    isKnownDotfileText;
+  const isSvg = ext === 'svg';
+  const isTextEditable = isTextByName || isSvg;
+  const isPreviewMedia = Boolean(ext && BUILTIN_PREVIEW_EXTS.has(ext));
+  const isOfficeDoc = Boolean(ext && OFFICE_DOC_EXTS.has(ext));
+  const isUnsafePackage = Boolean(ext && PACKAGE_EXEC_EXTS.has(ext));
+
+  // Antigravity brain 会话产物优先与 Artifact 卡片统一：文本/图片/PDF 保留内置预览，办公文档与安装包按自身类型走
+  if (isBrainArtifact) {
+    if (isOfficeDoc) {
+      return { fileKind: 'office', isTextEditable: false, isBrainArtifact: true, isUnsafePackage: false };
+    }
+    if (isPreviewMedia || isTextByName) {
+      return { fileKind: 'preview', isTextEditable, isBrainArtifact: true, isUnsafePackage: false };
+    }
+    return { fileKind: 'reveal', isTextEditable: false, isBrainArtifact: true, isUnsafePackage };
+  }
+
+  // 带明确 #L 行号锚点时优先视为源码跳转（例如 .svg#L12）
+  if (Number.isInteger(line) && line > 0 && isTextEditable) {
+    return { fileKind: 'text', isTextEditable: true, isBrainArtifact: false, isUnsafePackage };
+  }
+  if (isPreviewMedia) {
+    return { fileKind: 'preview', isTextEditable: isSvg, isBrainArtifact: false, isUnsafePackage: false };
+  }
+  if (isOfficeDoc) {
+    return { fileKind: 'office', isTextEditable: false, isBrainArtifact: false, isUnsafePackage: false };
+  }
+  if (isTextByName) {
+    return { fileKind: 'text', isTextEditable: true, isBrainArtifact: false, isUnsafePackage };
+  }
+  return { fileKind: 'reveal', isTextEditable: false, isBrainArtifact: false, isUnsafePackage };
+}
 
 export function resolveFileTargetFromNode(node) {
   const el = node?.nodeType === 1 ? node : node?.parentElement;
   if (!el || typeof el.closest !== 'function') return null;
-  if (el.closest(FILE_TARGET_SKIP_SELECTOR)) return null;
 
   let hitEl = null;
   let rawUri = '';
@@ -976,6 +1087,8 @@ export function resolveFileTargetFromNode(node) {
     }
   }
   if (!hitEl || !rawUri) return null;
+  // 命中文件链接后再检查跳过容器，避免 pointerover 热路径对页面任意元素执行 14 项选择器全链扫描
+  if (hitEl.closest(FILE_TARGET_SKIP_SELECTOR)) return null;
 
   const parsed = parseFileUriForClient(rawUri);
   if (!parsed) return null;
@@ -999,6 +1112,11 @@ export function resolveFileTargetFromNode(node) {
     symText === 'folder' ||
     symText === 'folder_open';
 
+  const kindInfo = classifyLocalFileTarget(parsed.localPath, {
+    line: parsed.line,
+    isDirectory,
+  });
+
   return {
     element: hitEl,
     ...parsed,
@@ -1006,6 +1124,7 @@ export function resolveFileTargetFromNode(node) {
     isReviewRow,
     isBreadcrumb,
     isDirectory,
+    ...kindInfo,
   };
 }
 
@@ -1023,6 +1142,17 @@ export function triggerExternalFileOpen(mode, fileTarget) {
   }
 }
 
+export function triggerSystemFileOpen(fileTarget) {
+  if (!fileTarget?.rawUri) return;
+  const sent = sendFileAction({
+    type: 'system-open',
+    uri: fileTarget.rawUri,
+  });
+  if (!sent) {
+    showFileActionToast('后台守护进程未就绪，请稍后重试', true);
+  }
+}
+
 function openFileTargetInBuiltinPanel(fileTarget) {
   const el = fileTarget?.element;
   if (!el || typeof el.click !== 'function') return;
@@ -1034,7 +1164,7 @@ function openFileTargetInBuiltinPanel(fileTarget) {
   }
 }
 
-function revealFileTargetInSystem(fileTarget) {
+export function revealFileTargetInSystem(fileTarget) {
   if (!fileTarget) return;
   const nativeReveal = window.electronNative?.revealInFilePicker;
   if (typeof nativeReveal === 'function') {
@@ -1098,6 +1228,8 @@ function ensureFileCtxMenuEl() {
       if (!target) return;
       if (act === 'builtin') {
         openFileTargetInBuiltinPanel(target);
+      } else if (act === 'system-open') {
+        triggerSystemFileOpen(target);
       } else if (act === 'reveal') {
         revealFileTargetInSystem(target);
       } else if (act === 'copy-path') {
@@ -1111,8 +1243,98 @@ function ensureFileCtxMenuEl() {
   return menu;
 }
 
+export function hideFileOpenTooltip() {
+  if (state.fileOpenTooltipTimer) {
+    clearTimeout(state.fileOpenTooltipTimer);
+    state.fileOpenTooltipTimer = null;
+  }
+  state.fileOpenTooltipAnchor = null;
+  const tip = document.getElementById('aq-file-open-tooltip');
+  if (tip) {
+    tip.classList.remove('is-visible');
+  }
+}
+
+function describeFileLeftClickAction(fileTarget) {
+  if (!fileTarget) return '';
+  const kind = fileTarget.fileKind;
+  const defMode = getEffectiveFileOpenDefault();
+  if (kind === 'text' && defMode !== 'builtin') {
+    const opt = getDetectedEditorOptions().find((o) => o?.id === defMode);
+    const label = String(opt?.label || defMode);
+    const linePart =
+      opt?.supportsLine && Number.isInteger(fileTarget.line) && fileTarget.line > 0
+        ? ` (:${fileTarget.line})`
+        : '';
+    return `${label} 打开${linePart}`;
+  }
+  if (kind === 'office') {
+    return '系统默认程序打开';
+  }
+  if (kind === 'reveal') {
+    return state.externalEditors?.platform === 'win32' ? '在资源管理器中显示' : '在访达中显示';
+  }
+  return '内置预览';
+}
+
+function showFileOpenTooltipNow(fileTarget) {
+  const anchor = fileTarget?.element;
+  if (!anchor || !anchor.isConnected || !document.body) return;
+  if (state.fileCtxMenuTarget) return;
+  const actionLabel = describeFileLeftClickAction(fileTarget);
+  if (!actionLabel) return;
+
+  let tip = document.getElementById('aq-file-open-tooltip');
+  if (tip && tip.dataset.aqOwner !== INSTANCE_TOKEN) {
+    tip.remove();
+    tip = null;
+  }
+  if (!tip) {
+    tip = document.createElement('div');
+    tip.id = 'aq-file-open-tooltip';
+    tip.dataset.aqOwner = INSTANCE_TOKEN;
+    document.body.appendChild(tip);
+  }
+  tip.textContent = actionLabel;
+
+  const rect = anchor.getBoundingClientRect();
+  if (!(rect.width > 0 || rect.height > 0)) return;
+  // 先置于屏幕内测量尺寸，默认优先显示在链接上方，顶部空间不足时自动翻到下方
+  tip.style.left = '0px';
+  tip.style.top = '0px';
+  const tipRect = tip.getBoundingClientRect();
+  const tw = tipRect.width || 160;
+  const th = tipRect.height || 26;
+  const topAbove = rect.top - th - 6;
+  const top = topAbove >= 8 ? topAbove : Math.min(window.innerHeight - th - 8, rect.bottom + 6);
+  const left = Math.max(8, Math.min(rect.left, window.innerWidth - tw - 8));
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(top)}px`;
+  tip.classList.add('is-visible');
+}
+
+export function scheduleFileOpenTooltip(fileTarget) {
+  const anchor = fileTarget?.element;
+  if (!anchor || !anchor.isConnected) {
+    hideFileOpenTooltip();
+    return;
+  }
+  if (state.fileCtxMenuTarget) return;
+  if (state.fileOpenTooltipAnchor === anchor) return;
+  hideFileOpenTooltip();
+  state.fileOpenTooltipAnchor = anchor;
+  state.fileOpenTooltipTimer = setTimeout(() => {
+    state.fileOpenTooltipTimer = null;
+    if (!isInstanceAlive() || state.fileOpenTooltipAnchor !== anchor || !anchor.isConnected) {
+      return;
+    }
+    showFileOpenTooltipNow(fileTarget);
+  }, 250);
+}
+
 export function openFileCtxMenu(clientX, clientY, fileTarget) {
   if (!fileTarget) return;
+  hideFileOpenTooltip();
   closeGroupMenu();
   closeGroupCtxMenu();
   const openNativeMenus = findActiveNativeMenus();
@@ -1128,25 +1350,40 @@ export function openFileCtxMenu(clientX, clientY, fileTarget) {
       : '';
   const openRows = [];
 
-  if (
-    getEffectiveFileOpenDefault() !== 'builtin' &&
-    !fileTarget.isReviewRow &&
+  const kind = fileTarget.fileKind || (fileTarget.isDirectory ? 'dir' : 'text');
+  const canOpenBuiltin =
+    !fileTarget.isReviewRow && !fileTarget.isDirectory && !fileTarget.isBreadcrumb;
+  const showBuiltinRow =
+    canOpenBuiltin &&
+    ((kind === 'text' && getEffectiveFileOpenDefault() !== 'builtin') || kind === 'preview');
+  const showSystemOpenRow =
     !fileTarget.isDirectory &&
-    !fileTarget.isBreadcrumb
-  ) {
+    !fileTarget.isUnsafePackage &&
+    (kind === 'preview' || kind === 'office' || kind === 'reveal');
+  const showExternalEditors =
+    fileTarget.isDirectory || kind === 'text' || (kind === 'preview' && fileTarget.isTextEditable);
+
+  if (showBuiltinRow) {
     openRows.push(
       '<button type="button" class="aq-ctx-item" data-aq-fctx="builtin"><span class="aq-ctx-item-label">在内置面板打开</span></button>'
     );
   }
-
-  const editorOpts = getDetectedEditorOptions();
-  for (let i = 0; i < editorOpts.length; i++) {
-    const opt = editorOpts[i];
-    if (!opt?.id || !opt.menuLabel) continue;
-    if (fileTarget.isDirectory && !opt.supportsDirectory) continue;
+  if (showSystemOpenRow) {
     openRows.push(
-      `<button type="button" class="aq-ctx-item" data-aq-fctx="${escapeHtml(opt.id)}"><span class="aq-ctx-item-label">${escapeHtml(opt.menuLabel)}</span>${opt.supportsLine ? lineHint : ''}</button>`
+      '<button type="button" class="aq-ctx-item" data-aq-fctx="system-open"><span class="aq-ctx-item-label">用系统默认程序打开</span></button>'
     );
+  }
+
+  if (showExternalEditors) {
+    const editorOpts = getDetectedEditorOptions();
+    for (let i = 0; i < editorOpts.length; i++) {
+      const opt = editorOpts[i];
+      if (!opt?.id || !opt.menuLabel) continue;
+      if (fileTarget.isDirectory && !opt.supportsDirectory) continue;
+      openRows.push(
+        `<button type="button" class="aq-ctx-item" data-aq-fctx="${escapeHtml(opt.id)}"><span class="aq-ctx-item-label">${escapeHtml(opt.menuLabel)}</span>${opt.supportsLine ? lineHint : ''}</button>`
+      );
+    }
   }
 
   const revealLabel =
@@ -1310,7 +1547,7 @@ export function openKeySettingsModal() {
       <div class="aq-ks-toggle-row">
         <div class="aq-ks-toggle-copy">
           <span class="aq-ks-toggle-title">点击文件名默认打开</span>
-          <span class="aq-ks-note">仅展示本机已识别软件，右键始终可自选</span>
+          <span class="aq-ks-note">仅作用于文本/代码；图片保留内置、办公文档系统打开、安装包自动定位</span>
         </div>
         <select class="aq-ks-select" data-aq-file-open-select="1" aria-label="点击文件名默认打开方式">${renderFileOpenSelectOptionsHtml()}</select>
       </div>

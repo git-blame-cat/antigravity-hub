@@ -721,7 +721,8 @@ export async function runDaemon({
   };
 
   const handleFileAction = async (session, msg) => {
-    const action = msg?.type === 'reveal' ? 'reveal' : 'open';
+    const action =
+      msg?.type === 'reveal' ? 'reveal' : msg?.type === 'system-open' ? 'system-open' : 'open';
     const res = await executeExternalFileAction(
       {
         action,
