@@ -3508,9 +3508,12 @@ html[data-aq-detached-chat="1"][data-aq-platform="mac"] [class*="@container/titl
   position: fixed;
   z-index: 2147483647;
   pointer-events: none;
-  white-space: nowrap;
-  padding: 4px 8px;
-  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: min(480px, calc(100vw - 16px));
+  padding: 5px 9px;
+  border-radius: 7px;
   font: 500 11.5px/1.3 var(--font-sans, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
   background: rgba(24, 24, 27, 0.94);
   color: #fafafa;
@@ -3518,6 +3521,15 @@ html[data-aq-detached-chat="1"][data-aq-platform="mac"] [class*="@container/titl
   opacity: 0;
   transform: translateY(2px);
   transition: opacity 110ms ease, transform 110ms ease;
+}
+#aq-file-open-tooltip .aq-fot-act {
+  white-space: nowrap;
+  font-weight: 500;
+}
+#aq-file-open-tooltip .aq-fot-path {
+  font: 400 10.5px/1.35 var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+  color: rgba(250, 250, 250, 0.72);
+  word-break: break-all;
 }
 #aq-file-open-tooltip.is-visible {
   opacity: 1;

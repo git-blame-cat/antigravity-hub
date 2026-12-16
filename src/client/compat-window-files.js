@@ -1295,7 +1295,11 @@ function showFileOpenTooltipNow(fileTarget) {
     tip.dataset.aqOwner = INSTANCE_TOKEN;
     document.body.appendChild(tip);
   }
-  tip.textContent = actionLabel;
+  const pathText = String(fileTarget.localPath || '').trim();
+  const pathHtml = pathText
+    ? `<span class="aq-fot-path">${escapeHtml(pathText)}</span>`
+    : '';
+  tip.innerHTML = `<span class="aq-fot-act">${escapeHtml(actionLabel)}</span>${pathHtml}`;
 
   const rect = anchor.getBoundingClientRect();
   if (!(rect.width > 0 || rect.height > 0)) return;
