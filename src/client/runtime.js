@@ -480,6 +480,38 @@ export function initRuntime(fromDcl = false, retryBoot = null) {
         return 'builtin';
       }
     })(),
+    htmlOpenDefault: (() => {
+      try {
+        const v = String(localStorage.getItem('aq_html_open_default_v1') || '').trim().toLowerCase();
+        return [
+          'chrome',
+          'safari',
+          'edge',
+          'firefox',
+          'arc',
+          'brave',
+          'dia',
+          'vivaldi',
+          'opera',
+          'chromium',
+          'system-open',
+          'builtin',
+          'idea-project',
+          'idea-light',
+          'vscode',
+          'cursor',
+          'notepad--',
+          'notepad++',
+          'sublime',
+          'zed',
+          'system-text',
+        ].includes(v)
+          ? v
+          : 'chrome';
+      } catch {
+        return 'chrome';
+      }
+    })(),
     quotaColorTheme: (() => {
       try {
         const v = String(localStorage.getItem('aq_quota_color_theme_v1') || '').trim().toLowerCase();
@@ -523,6 +555,7 @@ export function initRuntime(fromDcl = false, retryBoot = null) {
                 supportsDirectory: false,
               },
         ],
+        browserOptions: [],
       };
     })(),
     fileCtxMenuTarget: null,

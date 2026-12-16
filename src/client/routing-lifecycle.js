@@ -6,6 +6,7 @@ import {
   closeFileCtxMenu,
   closeKeySettingsModal,
   getEffectiveFileOpenDefault,
+  getEffectiveHtmlOpenDefault,
   hideFileOpenTooltip,
   openFileCtxMenu,
   requestDetachConversation,
@@ -14,11 +15,13 @@ import {
   scheduleFileOpenTooltip,
   scheduleHostCompatibilityCheck,
   setFileOpenDefaultPref,
+  setHtmlOpenDefaultPref,
   setQuotaColorThemePref,
   setShowClaudeQuotaPref,
   setShowCollapsedGroupCountPref,
   syncCompatFallbackPill,
   syncFileOpenDefaultControlsInPlace,
+  syncHtmlOpenDefaultControlsInPlace,
   syncTitlebarDetachButton,
   triggerExternalFileOpen,
   triggerSystemFileOpen,
@@ -1615,25 +1618,33 @@ export function startLifecycle() {
         }
       }
       if (payload && typeof payload.externalEditors === 'object' && payload.externalEditors) {
-        const nextOpts = Array.isArray(payload.externalEditors.options)
-          ? payload.externalEditors.options
-              .filter((o) => o && typeof o.id === 'string' && typeof o.label === 'string')
-              .map((o) => ({
-                id: o.id,
-                label: o.label,
-                menuLabel: typeof o.menuLabel === 'string' && o.menuLabel ? o.menuLabel : `在 ${o.label} 中打开`,
-                supportsLine: Boolean(o.supportsLine),
-                supportsDirectory: Boolean(o.supportsDirectory),
-              }))
-          : state.externalEditors.options;
+        const normalizeOpts = (list, fallback) =>
+          Array.isArray(list)
+            ? list
+                .filter((o) => o && typeof o.id === 'string' && typeof o.label === 'string')
+                .map((o) => ({
+                  id: o.id,
+                  label: o.label,
+                  menuLabel: typeof o.menuLabel === 'string' && o.menuLabel ? o.menuLabel : `在 ${o.label} 中打开`,
+                  supportsLine: Boolean(o.supportsLine),
+                  supportsDirectory: Boolean(o.supportsDirectory),
+                }))
+            : fallback;
+        const nextOpts = normalizeOpts(payload.externalEditors.options, state.externalEditors.options);
+        const nextBrowserOpts = normalizeOpts(
+          payload.externalEditors.browserOptions,
+          state.externalEditors.browserOptions || []
+        );
         state.externalEditors = {
           platform:
             typeof payload.externalEditors.platform === 'string' && payload.externalEditors.platform
               ? payload.externalEditors.platform
               : state.externalEditors.platform,
           options: nextOpts,
+          browserOptions: nextBrowserOpts,
         };
         syncFileOpenDefaultControlsInPlace();
+        syncHtmlOpenDefaultControlsInPlace();
       }
       if (payload && typeof payload.hostCompat === 'object' && payload.hostCompat) {
         const hc = payload.hostCompat;
@@ -1661,6 +1672,9 @@ export function startLifecycle() {
       }
       if (payload && typeof payload.fileOpenDefault === 'string') {
         setFileOpenDefaultPref(payload.fileOpenDefault, { notifyDaemon: false });
+      }
+      if (payload && typeof payload.htmlOpenDefault === 'string') {
+        setHtmlOpenDefaultPref(payload.htmlOpenDefault, { notifyDaemon: false });
       }
       if (payload && typeof payload.quotaColorTheme === 'string') {
         setQuotaColorThemePref(payload.quotaColorTheme, { notifyDaemon: false });
@@ -2719,7 +2733,14 @@ export function startLifecycle() {
         const defMode = getEffectiveFileOpenDefault();
         const kind = fileTarget.fileKind;
         let handledAction = null;
-        if (kind === 'text' && defMode !== 'builtin') {
+        if (kind === 'html') {
+          const htmlMode = getEffectiveHtmlOpenDefault();
+          if (htmlMode === 'system-open') {
+            handledAction = () => triggerSystemFileOpen(fileTarget);
+          } else if (htmlMode !== 'builtin') {
+            handledAction = () => triggerExternalFileOpen(htmlMode, fileTarget);
+          }
+        } else if (kind === 'text' && defMode !== 'builtin') {
           handledAction = () => triggerExternalFileOpen(defMode, fileTarget);
         } else if (kind === 'office') {
           handledAction = () => triggerSystemFileOpen(fileTarget);

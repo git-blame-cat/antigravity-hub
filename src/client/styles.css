@@ -5340,6 +5340,8 @@ body.aq-dragging-to-group .bg-sidebar [aria-hidden="true"].surface-opaque {
   z-index: 2147483647;
   min-width: 176px;
   max-width: 264px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
 }
 #aq-grp-ctx-menu.is-visible,
 #aq-file-ctx-menu.is-visible {

@@ -56,13 +56,37 @@ const VALID_CLIENT_FILE_OPEN_MODES = new Set([
   'system-text',
 ]);
 
+const VALID_CLIENT_HTML_OPEN_MODES = new Set([
+  'chrome',
+  'safari',
+  'edge',
+  'firefox',
+  'arc',
+  'brave',
+  'dia',
+  'vivaldi',
+  'opera',
+  'chromium',
+  'system-open',
+  ...VALID_CLIENT_FILE_OPEN_MODES,
+]);
+
 function sanitizeClientFileOpenDefault(raw) {
   const clean = String(raw || '').trim().toLowerCase();
   return VALID_CLIENT_FILE_OPEN_MODES.has(clean) ? clean : 'builtin';
 }
 
+function sanitizeClientHtmlOpenDefault(raw) {
+  const clean = String(raw || '').trim().toLowerCase();
+  return VALID_CLIENT_HTML_OPEN_MODES.has(clean) ? clean : 'chrome';
+}
+
 function getDetectedEditorOptions() {
   return Array.isArray(state.externalEditors?.options) ? state.externalEditors.options : [];
+}
+
+function getDetectedBrowserOptions() {
+  return Array.isArray(state.externalEditors?.browserOptions) ? state.externalEditors.browserOptions : [];
 }
 
 function isExternalEditorModeAvailable(mode) {
@@ -70,9 +94,22 @@ function isExternalEditorModeAvailable(mode) {
   return getDetectedEditorOptions().some((opt) => opt?.id === mode);
 }
 
+function isExternalOpenModeAvailable(mode) {
+  return (
+    getDetectedBrowserOptions().some((opt) => opt?.id === mode) ||
+    getDetectedEditorOptions().some((opt) => opt?.id === mode)
+  );
+}
+
 export function getEffectiveFileOpenDefault() {
   const pref = sanitizeClientFileOpenDefault(state.fileOpenDefault);
   return isExternalEditorModeAvailable(pref) ? pref : 'builtin';
+}
+
+export function getEffectiveHtmlOpenDefault() {
+  const pref = sanitizeClientHtmlOpenDefault(state.htmlOpenDefault);
+  if (pref === 'builtin' || pref === 'system-open') return pref;
+  return isExternalOpenModeAvailable(pref) ? pref : 'system-open';
 }
 
 function detectHostClientVersion() {
@@ -830,6 +867,54 @@ export function setFileOpenDefaultPref(nextMode, { notifyDaemon = true } = {}) {
   }
 }
 
+export function renderHtmlOpenSelectOptionsHtml() {
+  const cur = getEffectiveHtmlOpenDefault();
+  const renderOpt = (id, label) =>
+    `<option value="${escapeHtml(id)}"${id === cur ? ' selected' : ''}>${escapeHtml(label)}</option>`;
+  const browsers = getDetectedBrowserOptions();
+  const editors = getDetectedEditorOptions();
+  const previewOpts = [
+    ...browsers.map((o) => renderOpt(String(o.id || ''), String(o.label || o.id || ''))),
+    renderOpt('system-open', '系统默认程序'),
+    renderOpt('builtin', '内置面板（源码）'),
+  ].join('');
+  if (editors.length === 0) {
+    return previewOpts;
+  }
+  const editorOpts = editors
+    .map((o) => renderOpt(String(o.id || ''), String(o.label || o.id || '')))
+    .join('');
+  return `<optgroup label="浏览器与预览">${previewOpts}</optgroup><optgroup label="代码与文本编辑器">${editorOpts}</optgroup>`;
+}
+
+export function syncHtmlOpenDefaultControlsInPlace() {
+  const cur = getEffectiveHtmlOpenDefault();
+  const optionsHtml = renderHtmlOpenSelectOptionsHtml();
+  const selects = document.querySelectorAll('select[data-aq-html-open-select]');
+  for (let i = 0; i < selects.length; i++) {
+    const sel = selects[i];
+    if (sel.dataset.aqOptSig !== optionsHtml) {
+      sel.innerHTML = optionsHtml;
+      sel.dataset.aqOptSig = optionsHtml;
+    }
+    if (sel.value !== cur) {
+      sel.value = cur;
+    }
+  }
+}
+
+export function setHtmlOpenDefaultPref(nextMode, { notifyDaemon = true } = {}) {
+  const cleanMode = sanitizeClientHtmlOpenDefault(nextMode);
+  state.htmlOpenDefault = cleanMode;
+  try {
+    localStorage.setItem('aq_html_open_default_v1', cleanMode);
+  } catch {}
+  syncHtmlOpenDefaultControlsInPlace();
+  if (notifyDaemon) {
+    sendUiPrefsAction({ type: 'set-html-open-default', target: cleanMode });
+  }
+}
+
 export const QUOTA_COLOR_THEMES = [
   { id: 'native', label: '原生暖金' },
   { id: 'native-soft', label: '柔墨浅金' },
@@ -950,12 +1035,15 @@ const OFFICE_DOC_EXTS = new Set([
   'odt', 'ods', 'odp', 'pages', 'numbers', 'key', 'rtf', 'epub',
 ]);
 
+// 2.5 HTML 网页类：走独立的「HTML 默认打开方式」（默认 Chrome），右键展示全部本机浏览器与编辑器
+const HTML_PAGE_EXTS = new Set(['html', 'htm', 'xhtml']);
+
 // 3. 文本 / 代码 / 配置白名单：仅此类由外部代码/文本编辑器接管
 const TEXT_CODE_EXTS = new Set([
   'txt', 'md', 'markdown', 'mdx', 'rst', 'adoc', 'tex', 'log', 'csv', 'tsv',
   'json', 'jsonc', 'json5', 'jsonl', 'ndjson', 'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf', 'config',
   'properties', 'prop', 'env', 'xml', 'xsd', 'xsl', 'plist',
-  'html', 'htm', 'xhtml', 'css', 'scss', 'sass', 'less', 'styl',
+  'css', 'scss', 'sass', 'less', 'styl',
   'js', 'mjs', 'cjs', 'jsx', 'ts', 'mts', 'cts', 'tsx', 'vue', 'svelte', 'astro', 'dts', 'map',
   'java', 'kt', 'kts', 'scala', 'groovy', 'gradle', 'clj', 'cljs',
   'py', 'pyi', 'pyw', 'rb', 'php', 'go', 'rs', 'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'hh', 'hxx',
@@ -985,7 +1073,8 @@ const PACKAGE_EXEC_EXTS = new Set([
 ]);
 
 /**
- * 统一本地文件四类分流判定（左键路由与右键菜单共用）：
+ * 统一本地文件分流判定（左键路由与右键菜单共用）：
+ * - 'html': HTML 网页文件，走独立的「HTML 默认打开方式」（默认 Chrome）；带明确 #L 行号时仍归为源码跳行
  * - 'text': 代码/纯文本/配置，走所选外部编辑器
  * - 'preview': 图片/PDF/音视频/Antigravity brain 会话产物，放行给内置预览
  * - 'office': 办公文档，用系统默认程序打开
@@ -995,6 +1084,7 @@ function classifyLocalFileTarget(localPath, { line = null, isDirectory = false }
   if (isDirectory) {
     return {
       fileKind: 'dir',
+      isHtmlPage: false,
       isTextEditable: false,
       isBrainArtifact: false,
       isUnsafePackage: false,
@@ -1008,6 +1098,7 @@ function classifyLocalFileTarget(localPath, { line = null, isDirectory = false }
   const dotIdx = baseLower.lastIndexOf('.');
   const ext = dotIdx > 0 && dotIdx < baseLower.length - 1 ? baseLower.slice(dotIdx + 1) : '';
 
+  const isHtmlPage = Boolean(ext && HTML_PAGE_EXTS.has(ext));
   const isKnownDotfileText =
     baseLower.startsWith('.') &&
     baseLower !== '.ds_store' &&
@@ -1017,36 +1108,44 @@ function classifyLocalFileTarget(localPath, { line = null, isDirectory = false }
     (!ext && TEXT_BASENAMES.has(baseLower)) ||
     isKnownDotfileText;
   const isSvg = ext === 'svg';
-  const isTextEditable = isTextByName || isSvg;
+  const isTextEditable = isTextByName || isHtmlPage || isSvg;
   const isPreviewMedia = Boolean(ext && BUILTIN_PREVIEW_EXTS.has(ext));
   const isOfficeDoc = Boolean(ext && OFFICE_DOC_EXTS.has(ext));
   const isUnsafePackage = Boolean(ext && PACKAGE_EXEC_EXTS.has(ext));
 
+  // HTML 文件（含 brain 产物）：带明确 #L 行号锚点时优先视为源码跳行，否则按 HTML 独立设置打开
+  if (isHtmlPage) {
+    if (Number.isInteger(line) && line > 0) {
+      return { fileKind: 'text', isHtmlPage: true, isTextEditable: true, isBrainArtifact, isUnsafePackage: false };
+    }
+    return { fileKind: 'html', isHtmlPage: true, isTextEditable: true, isBrainArtifact, isUnsafePackage: false };
+  }
+
   // Antigravity brain 会话产物优先与 Artifact 卡片统一：文本/图片/PDF 保留内置预览，办公文档与安装包按自身类型走
   if (isBrainArtifact) {
     if (isOfficeDoc) {
-      return { fileKind: 'office', isTextEditable: false, isBrainArtifact: true, isUnsafePackage: false };
+      return { fileKind: 'office', isHtmlPage: false, isTextEditable: false, isBrainArtifact: true, isUnsafePackage: false };
     }
     if (isPreviewMedia || isTextByName) {
-      return { fileKind: 'preview', isTextEditable, isBrainArtifact: true, isUnsafePackage: false };
+      return { fileKind: 'preview', isHtmlPage: false, isTextEditable, isBrainArtifact: true, isUnsafePackage: false };
     }
-    return { fileKind: 'reveal', isTextEditable: false, isBrainArtifact: true, isUnsafePackage };
+    return { fileKind: 'reveal', isHtmlPage: false, isTextEditable: false, isBrainArtifact: true, isUnsafePackage };
   }
 
   // 带明确 #L 行号锚点时优先视为源码跳转（例如 .svg#L12）
   if (Number.isInteger(line) && line > 0 && isTextEditable) {
-    return { fileKind: 'text', isTextEditable: true, isBrainArtifact: false, isUnsafePackage };
+    return { fileKind: 'text', isHtmlPage: false, isTextEditable: true, isBrainArtifact: false, isUnsafePackage };
   }
   if (isPreviewMedia) {
-    return { fileKind: 'preview', isTextEditable: isSvg, isBrainArtifact: false, isUnsafePackage: false };
+    return { fileKind: 'preview', isHtmlPage: false, isTextEditable: isSvg, isBrainArtifact: false, isUnsafePackage: false };
   }
   if (isOfficeDoc) {
-    return { fileKind: 'office', isTextEditable: false, isBrainArtifact: false, isUnsafePackage: false };
+    return { fileKind: 'office', isHtmlPage: false, isTextEditable: false, isBrainArtifact: false, isUnsafePackage: false };
   }
   if (isTextByName) {
-    return { fileKind: 'text', isTextEditable: true, isBrainArtifact: false, isUnsafePackage };
+    return { fileKind: 'text', isHtmlPage: false, isTextEditable: true, isBrainArtifact: false, isUnsafePackage };
   }
-  return { fileKind: 'reveal', isTextEditable: false, isBrainArtifact: false, isUnsafePackage };
+  return { fileKind: 'reveal', isHtmlPage: false, isTextEditable: false, isBrainArtifact: false, isUnsafePackage };
 }
 
 export function resolveFileTargetFromNode(node) {
@@ -1234,7 +1333,7 @@ function ensureFileCtxMenuEl() {
         revealFileTargetInSystem(target);
       } else if (act === 'copy-path') {
         void copyFileTargetPath(target);
-      } else if (isExternalEditorModeAvailable(act)) {
+      } else if (isExternalOpenModeAvailable(act)) {
         triggerExternalFileOpen(act, target);
       }
     });
@@ -1258,6 +1357,15 @@ export function hideFileOpenTooltip() {
 function describeFileLeftClickAction(fileTarget) {
   if (!fileTarget) return '';
   const kind = fileTarget.fileKind;
+  if (kind === 'html') {
+    const htmlMode = getEffectiveHtmlOpenDefault();
+    if (htmlMode === 'builtin') return '内置预览';
+    if (htmlMode === 'system-open') return '系统默认程序打开';
+    const opt =
+      getDetectedBrowserOptions().find((o) => o?.id === htmlMode) ||
+      getDetectedEditorOptions().find((o) => o?.id === htmlMode);
+    return `${String(opt?.label || htmlMode)} 打开`;
+  }
   const defMode = getEffectiveFileOpenDefault();
   if (kind === 'text' && defMode !== 'builtin') {
     const opt = getDetectedEditorOptions().find((o) => o?.id === defMode);
@@ -1352,41 +1460,81 @@ export function openFileCtxMenu(clientX, clientY, fileTarget) {
     !fileTarget.isDirectory && fileTarget.line
       ? `<span class="aq-ctx-item-sub">:${fileTarget.line}</span>`
       : '';
-  const openRows = [];
 
   const kind = fileTarget.fileKind || (fileTarget.isDirectory ? 'dir' : 'text');
   const canOpenBuiltin =
     !fileTarget.isReviewRow && !fileTarget.isDirectory && !fileTarget.isBreadcrumb;
-  const showBuiltinRow =
-    canOpenBuiltin &&
-    ((kind === 'text' && getEffectiveFileOpenDefault() !== 'builtin') || kind === 'preview');
-  const showSystemOpenRow =
-    !fileTarget.isDirectory &&
-    !fileTarget.isUnsafePackage &&
-    (kind === 'preview' || kind === 'office' || kind === 'reveal');
-  const showExternalEditors =
-    fileTarget.isDirectory || kind === 'text' || (kind === 'preview' && fileTarget.isTextEditable);
+  const sections = [];
 
-  if (showBuiltinRow) {
-    openRows.push(
-      '<button type="button" class="aq-ctx-item" data-aq-fctx="builtin"><span class="aq-ctx-item-label">在内置面板打开</span></button>'
-    );
-  }
-  if (showSystemOpenRow) {
-    openRows.push(
+  if (kind === 'html' || fileTarget.isHtmlPage) {
+    // HTML 文件：分组展示本机全部已识别浏览器 + 全部代码/文本编辑器
+    const browserRows = [];
+    const browserOpts = getDetectedBrowserOptions();
+    for (let i = 0; i < browserOpts.length; i++) {
+      const opt = browserOpts[i];
+      if (!opt?.id || !opt.menuLabel) continue;
+      browserRows.push(
+        `<button type="button" class="aq-ctx-item" data-aq-fctx="${escapeHtml(opt.id)}"><span class="aq-ctx-item-label">${escapeHtml(opt.menuLabel)}</span></button>`
+      );
+    }
+    browserRows.push(
       '<button type="button" class="aq-ctx-item" data-aq-fctx="system-open"><span class="aq-ctx-item-label">用系统默认程序打开</span></button>'
     );
-  }
+    sections.push(browserRows.join(''));
 
-  if (showExternalEditors) {
+    const editorRows = [];
+    if (canOpenBuiltin) {
+      editorRows.push(
+        '<button type="button" class="aq-ctx-item" data-aq-fctx="builtin"><span class="aq-ctx-item-label">在内置面板打开</span></button>'
+      );
+    }
     const editorOpts = getDetectedEditorOptions();
     for (let i = 0; i < editorOpts.length; i++) {
       const opt = editorOpts[i];
       if (!opt?.id || !opt.menuLabel) continue;
-      if (fileTarget.isDirectory && !opt.supportsDirectory) continue;
-      openRows.push(
+      editorRows.push(
         `<button type="button" class="aq-ctx-item" data-aq-fctx="${escapeHtml(opt.id)}"><span class="aq-ctx-item-label">${escapeHtml(opt.menuLabel)}</span>${opt.supportsLine ? lineHint : ''}</button>`
       );
+    }
+    if (editorRows.length > 0) {
+      sections.push(editorRows.join(''));
+    }
+  } else {
+    const openRows = [];
+    const showBuiltinRow =
+      canOpenBuiltin &&
+      ((kind === 'text' && getEffectiveFileOpenDefault() !== 'builtin') || kind === 'preview');
+    const showSystemOpenRow =
+      !fileTarget.isDirectory &&
+      !fileTarget.isUnsafePackage &&
+      (kind === 'preview' || kind === 'office' || kind === 'reveal');
+    const showExternalEditors =
+      fileTarget.isDirectory || kind === 'text' || (kind === 'preview' && fileTarget.isTextEditable);
+
+    if (showBuiltinRow) {
+      openRows.push(
+        '<button type="button" class="aq-ctx-item" data-aq-fctx="builtin"><span class="aq-ctx-item-label">在内置面板打开</span></button>'
+      );
+    }
+    if (showSystemOpenRow) {
+      openRows.push(
+        '<button type="button" class="aq-ctx-item" data-aq-fctx="system-open"><span class="aq-ctx-item-label">用系统默认程序打开</span></button>'
+      );
+    }
+
+    if (showExternalEditors) {
+      const editorOpts = getDetectedEditorOptions();
+      for (let i = 0; i < editorOpts.length; i++) {
+        const opt = editorOpts[i];
+        if (!opt?.id || !opt.menuLabel) continue;
+        if (fileTarget.isDirectory && !opt.supportsDirectory) continue;
+        openRows.push(
+          `<button type="button" class="aq-ctx-item" data-aq-fctx="${escapeHtml(opt.id)}"><span class="aq-ctx-item-label">${escapeHtml(opt.menuLabel)}</span>${opt.supportsLine ? lineHint : ''}</button>`
+        );
+      }
+    }
+    if (openRows.length > 0) {
+      sections.push(openRows.join(''));
     }
   }
 
@@ -1396,11 +1544,9 @@ export function openFileCtxMenu(clientX, clientY, fileTarget) {
     `<button type="button" class="aq-ctx-item" data-aq-fctx="reveal"><span class="aq-ctx-item-label">${revealLabel}</span></button>`,
     '<button type="button" class="aq-ctx-item" data-aq-fctx="copy-path"><span class="aq-ctx-item-label">复制路径</span></button>',
   ];
+  sections.push(utilRows.join(''));
 
-  menu.innerHTML =
-    openRows.length > 0
-      ? `${openRows.join('')}<div class="aq-ctx-sep"></div>${utilRows.join('')}`
-      : utilRows.join('');
+  menu.innerHTML = sections.join('<div class="aq-ctx-sep"></div>');
   menu.classList.add('is-visible');
 
   const rect = menu.getBoundingClientRect();
@@ -1551,9 +1697,16 @@ export function openKeySettingsModal() {
       <div class="aq-ks-toggle-row">
         <div class="aq-ks-toggle-copy">
           <span class="aq-ks-toggle-title">点击文件名默认打开</span>
-          <span class="aq-ks-note">仅作用于文本/代码；图片保留内置、办公文档系统打开、安装包自动定位</span>
+          <span class="aq-ks-note">作用于文本/代码；图片保留内置、办公文档系统打开、安装包自动定位</span>
         </div>
         <select class="aq-ks-select" data-aq-file-open-select="1" aria-label="点击文件名默认打开方式">${renderFileOpenSelectOptionsHtml()}</select>
+      </div>
+      <div class="aq-ks-toggle-row">
+        <div class="aq-ks-toggle-copy">
+          <span class="aq-ks-toggle-title">HTML 文件默认打开</span>
+          <span class="aq-ks-note">默认 Chrome 打开（带行号跳源码），右键可自选本机全部浏览器与编辑器</span>
+        </div>
+        <select class="aq-ks-select" data-aq-html-open-select="1" aria-label="HTML 文件默认打开方式">${renderHtmlOpenSelectOptionsHtml()}</select>
       </div>
       <div class="aq-ks-toggle-row">
         <div class="aq-ks-toggle-copy">
@@ -1674,6 +1827,10 @@ export function openKeySettingsModal() {
   const ksFileOpenSelect = overlay.querySelector('select[data-aq-file-open-select]');
   ksFileOpenSelect?.addEventListener?.('change', () => {
     setFileOpenDefaultPref(ksFileOpenSelect.value || 'builtin', { notifyDaemon: true });
+  });
+  const ksHtmlOpenSelect = overlay.querySelector('select[data-aq-html-open-select]');
+  ksHtmlOpenSelect?.addEventListener?.('change', () => {
+    setHtmlOpenDefaultPref(ksHtmlOpenSelect.value || 'chrome', { notifyDaemon: true });
   });
 
   overlay.addEventListener('pointerdown', (ev) => {

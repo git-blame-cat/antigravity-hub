@@ -524,8 +524,143 @@ function resolveSystemBuiltinTextEditor({ platform, env, homedir, existsSync }) 
     : null;
 }
 
+const BROWSER_SPECS = [
+  {
+    id: 'chrome',
+    label: 'Chrome',
+    menuLabel: '用 Chrome 打开',
+    macBundles: ['Google Chrome.app', 'Google Chrome Canary.app'],
+    winRelCandidates: [['Google', 'Chrome', 'Application', 'chrome.exe']],
+    winPathNames: ['chrome.exe'],
+    linuxPathNames: ['google-chrome', 'google-chrome-stable'],
+  },
+  {
+    id: 'safari',
+    label: 'Safari',
+    menuLabel: '用 Safari 打开',
+    macBundles: ['Safari.app'],
+    macOnly: true,
+  },
+  {
+    id: 'edge',
+    label: 'Edge',
+    menuLabel: '用 Edge 打开',
+    macBundles: ['Microsoft Edge.app'],
+    winRelCandidates: [['Microsoft', 'Edge', 'Application', 'msedge.exe']],
+    winPathNames: ['msedge.exe'],
+    linuxPathNames: ['microsoft-edge', 'microsoft-edge-stable'],
+  },
+  {
+    id: 'firefox',
+    label: 'Firefox',
+    menuLabel: '用 Firefox 打开',
+    macBundles: ['Firefox.app', 'Firefox Developer Edition.app'],
+    winRelCandidates: [['Mozilla Firefox', 'firefox.exe']],
+    winPathNames: ['firefox.exe'],
+    linuxPathNames: ['firefox'],
+  },
+  {
+    id: 'arc',
+    label: 'Arc',
+    menuLabel: '用 Arc 打开',
+    macBundles: ['Arc.app'],
+    winRelCandidates: [
+      ['Microsoft', 'WindowsApps', 'Arc.exe'],
+      ['Programs', 'Arc', 'Arc.exe'],
+    ],
+    winPathNames: ['Arc.exe'],
+  },
+  {
+    id: 'brave',
+    label: 'Brave',
+    menuLabel: '用 Brave 打开',
+    macBundles: ['Brave Browser.app'],
+    winRelCandidates: [['BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe']],
+    winPathNames: ['brave.exe'],
+    linuxPathNames: ['brave-browser', 'brave'],
+  },
+  {
+    id: 'dia',
+    label: 'Dia',
+    menuLabel: '用 Dia 打开',
+    macBundles: ['Dia.app'],
+    macOnly: true,
+  },
+  {
+    id: 'vivaldi',
+    label: 'Vivaldi',
+    menuLabel: '用 Vivaldi 打开',
+    macBundles: ['Vivaldi.app'],
+    winRelCandidates: [['Vivaldi', 'Application', 'vivaldi.exe']],
+    winPathNames: ['vivaldi.exe'],
+    linuxPathNames: ['vivaldi', 'vivaldi-stable'],
+  },
+  {
+    id: 'opera',
+    label: 'Opera',
+    menuLabel: '用 Opera 打开',
+    macBundles: ['Opera.app', 'Opera GX.app'],
+    winRelCandidates: [
+      ['Programs', 'Opera', 'opera.exe'],
+      ['Programs', 'Opera GX', 'opera.exe'],
+      ['Opera', 'opera.exe'],
+    ],
+    winPathNames: ['opera.exe'],
+    linuxPathNames: ['opera'],
+  },
+  {
+    id: 'chromium',
+    label: 'Chromium',
+    menuLabel: '用 Chromium 打开',
+    macBundles: ['Chromium.app'],
+    winRelCandidates: [['Chromium', 'Application', 'chrome.exe']],
+    linuxPathNames: ['chromium', 'chromium-browser'],
+  },
+];
+
+function resolveBrowserApp(spec, { platform, env, homedir, existsSync }) {
+  if (spec.macOnly && platform !== 'darwin') return null;
+
+  if (platform === 'darwin') {
+    const candidates = [];
+    const bundles = Array.isArray(spec.macBundles) ? spec.macBundles : [];
+    for (let i = 0; i < bundles.length; i++) {
+      const b = bundles[i];
+      candidates.push(path.posix.join('/Applications', b));
+      candidates.push(path.posix.join('/System/Applications', b));
+      if (homedir) candidates.push(path.posix.join(homedir, 'Applications', b));
+    }
+    const appPath = firstExisting(candidates, existsSync);
+    return appPath ? { kind: 'mac-app', path: appPath } : null;
+  }
+
+  if (platform === 'win32') {
+    const { localAppData, progFiles, progFilesX86 } = resolveWinEnvDirs(env, homedir);
+    const roots = [progFiles, progFilesX86, localAppData].filter(Boolean);
+    const candidates = [];
+    const rels = Array.isArray(spec.winRelCandidates) ? spec.winRelCandidates : [];
+    for (let i = 0; i < rels.length; i++) {
+      for (let j = 0; j < roots.length; j++) {
+        candidates.push(path.win32.join(roots[j], ...rels[i]));
+      }
+    }
+    const hit =
+      firstExisting(candidates, existsSync) ||
+      (Array.isArray(spec.winPathNames) && spec.winPathNames.length > 0
+        ? findInSystemPath(spec.winPathNames, { platform, env, existsSync })
+        : '');
+    return hit ? classifyExec(hit, platform) : null;
+  }
+
+  if (Array.isArray(spec.linuxPathNames) && spec.linuxPathNames.length > 0) {
+    const hit = findInSystemPath(spec.linuxPathNames, { platform, env, existsSync });
+    return hit ? { kind: 'binary', path: hit } : null;
+  }
+  return null;
+}
+
 /**
- * 动态探测本机已安装的文本/代码编辑器，并在末尾附上系统自带记事本/文本编辑保底项。
+ * 动态探测本机已安装的文本/代码编辑器与主流浏览器，并在编辑器末尾附上系统自带记事本/文本编辑保底项。
  */
 export function detectExternalEditors({
   platform = process.platform,
@@ -538,9 +673,10 @@ export function detectExternalEditors({
 } = {}) {
   const byMode = Object.create(null);
   const options = [];
-  const registerMode = (entry) => {
+  const browserOptions = [];
+  const registerMode = (entry, targetList = options) => {
     byMode[entry.id] = entry;
-    options.push({
+    targetList.push({
       id: entry.id,
       label: entry.label,
       menuLabel: entry.menuLabel,
@@ -703,10 +839,30 @@ export function detectExternalEditors({
     });
   }
 
+  for (let i = 0; i < BROWSER_SPECS.length; i++) {
+    const spec = BROWSER_SPECS[i];
+    const resolved = resolveBrowserApp(spec, { platform, env, homedir, existsSync });
+    if (resolved) {
+      registerMode(
+        {
+          id: spec.id,
+          label: spec.label,
+          menuLabel: spec.menuLabel,
+          supportsLine: false,
+          supportsDirectory: false,
+          argStyle: 'plain',
+          ...resolved,
+        },
+        browserOptions
+      );
+    }
+  }
+
   return {
     platform,
     byMode,
     options,
+    browserOptions,
   };
 }
 

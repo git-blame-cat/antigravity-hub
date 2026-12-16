@@ -37,6 +37,22 @@ export const VALID_FILE_OPEN_DEFAULTS = new Set([
   'system-text',
 ]);
 
+export const DEFAULT_HTML_OPEN_DEFAULT = 'chrome';
+export const VALID_HTML_OPEN_DEFAULTS = new Set([
+  'chrome',
+  'safari',
+  'edge',
+  'firefox',
+  'arc',
+  'brave',
+  'dia',
+  'vivaldi',
+  'opera',
+  'chromium',
+  'system-open',
+  ...VALID_FILE_OPEN_DEFAULTS,
+]);
+
 export const DEFAULT_QUOTA_COLOR_THEME = 'native';
 export const VALID_QUOTA_COLOR_THEMES = new Set([
   'native',
@@ -134,6 +150,11 @@ export function sanitizeFileOpenDefaultPref(raw) {
   return VALID_FILE_OPEN_DEFAULTS.has(clean) ? clean : 'builtin';
 }
 
+export function sanitizeHtmlOpenDefaultPref(raw) {
+  const clean = String(raw || '').trim().toLowerCase();
+  return VALID_HTML_OPEN_DEFAULTS.has(clean) ? clean : DEFAULT_HTML_OPEN_DEFAULT;
+}
+
 export function sanitizeQuotaColorThemePref(raw) {
   const clean = String(raw || '').trim().toLowerCase();
   return VALID_QUOTA_COLOR_THEMES.has(clean) ? clean : DEFAULT_QUOTA_COLOR_THEME;
@@ -189,12 +210,14 @@ function buildStoreObject({
   showCollapsedGroupCount = true,
   showClaudeQuota = false,
   fileOpenDefault = 'builtin',
+  htmlOpenDefault = DEFAULT_HTML_OPEN_DEFAULT,
   quotaColorTheme = DEFAULT_QUOTA_COLOR_THEME,
   detachedWindowBounds = null,
   compatState = null,
 }) {
   const cleanThinking = sanitizeThinkingSourcePref(thinkingSource);
   const cleanFileOpen = sanitizeFileOpenDefaultPref(fileOpenDefault);
+  const cleanHtmlOpen = sanitizeHtmlOpenDefaultPref(htmlOpenDefault);
   const cleanQuotaTheme = sanitizeQuotaColorThemePref(quotaColorTheme);
   const cleanBounds = sanitizeDetachedWindowBoundsStore(detachedWindowBounds);
   const hasBounds = Boolean(cleanBounds.last || Object.keys(cleanBounds.byCid).length > 0);
@@ -207,10 +230,26 @@ function buildStoreObject({
     ...(showCollapsedGroupCount === false ? { showCollapsedGroupCount: false } : {}),
     ...(showClaudeQuota === true ? { showClaudeQuota: true } : {}),
     ...(cleanFileOpen !== 'builtin' ? { fileOpenDefault: cleanFileOpen } : {}),
+    ...(cleanHtmlOpen !== DEFAULT_HTML_OPEN_DEFAULT ? { htmlOpenDefault: cleanHtmlOpen } : {}),
     ...(cleanQuotaTheme !== DEFAULT_QUOTA_COLOR_THEME ? { quotaColorTheme: cleanQuotaTheme } : {}),
     ...(hasBounds ? { detachedWindowBounds: cleanBounds } : {}),
     ...(hasCompat ? { compatState: cleanCompat } : {}),
   };
+}
+
+function buildMergedStore(current, overrides = {}) {
+  return buildStoreObject({
+    conv: { convWidthMode: current.convWidthMode, convMaxWidth: current.convMaxWidth },
+    thinkingSource: current.thinkingTranslateSource,
+    showCollapsedGroupCount: current.showCollapsedGroupCount !== false,
+    showClaudeQuota: current.showClaudeQuota === true,
+    fileOpenDefault: current.fileOpenDefault,
+    htmlOpenDefault: current.htmlOpenDefault,
+    quotaColorTheme: current.quotaColorTheme,
+    detachedWindowBounds: current.detachedWindowBounds,
+    compatState: current.compatState,
+    ...overrides,
+  });
 }
 
 /**
@@ -231,6 +270,7 @@ export function readUiPrefsStore(filePath) {
     showCollapsedGroupCount: parsed.showCollapsedGroupCount !== false,
     showClaudeQuota: parsed.showClaudeQuota === true,
     fileOpenDefault: parsed.fileOpenDefault,
+    htmlOpenDefault: parsed.htmlOpenDefault,
     quotaColorTheme: parsed.quotaColorTheme,
     detachedWindowBounds: parsed.detachedWindowBounds,
     compatState: parsed.compatState,
@@ -243,16 +283,7 @@ export function readUiPrefsStore(filePath) {
 export function updateConversationWidthPref(filePath, { mode, width } = {}) {
   const current = readUiPrefsStore(filePath);
   const conv = sanitizeConvWidthPref({ mode, width });
-  const next = buildStoreObject({
-    conv,
-    thinkingSource: current.thinkingTranslateSource,
-    showCollapsedGroupCount: current.showCollapsedGroupCount !== false,
-    showClaudeQuota: current.showClaudeQuota === true,
-    fileOpenDefault: current.fileOpenDefault,
-    quotaColorTheme: current.quotaColorTheme,
-    detachedWindowBounds: current.detachedWindowBounds,
-    compatState: current.compatState,
-  });
+  const next = buildMergedStore(current, { conv });
   if (filePath) {
     atomicWriteJson(filePath, next);
   }
@@ -264,16 +295,7 @@ export function updateConversationWidthPref(filePath, { mode, width } = {}) {
  */
 export function updateThinkingSourcePref(filePath, source) {
   const current = readUiPrefsStore(filePath);
-  const next = buildStoreObject({
-    conv: { convWidthMode: current.convWidthMode, convMaxWidth: current.convMaxWidth },
-    thinkingSource: source,
-    showCollapsedGroupCount: current.showCollapsedGroupCount !== false,
-    showClaudeQuota: current.showClaudeQuota === true,
-    fileOpenDefault: current.fileOpenDefault,
-    quotaColorTheme: current.quotaColorTheme,
-    detachedWindowBounds: current.detachedWindowBounds,
-    compatState: current.compatState,
-  });
+  const next = buildMergedStore(current, { thinkingSource: source });
   if (filePath) {
     atomicWriteJson(filePath, next);
   }
@@ -285,16 +307,7 @@ export function updateThinkingSourcePref(filePath, source) {
  */
 export function updateShowCollapsedGroupCountPref(filePath, show) {
   const current = readUiPrefsStore(filePath);
-  const next = buildStoreObject({
-    conv: { convWidthMode: current.convWidthMode, convMaxWidth: current.convMaxWidth },
-    thinkingSource: current.thinkingTranslateSource,
-    showCollapsedGroupCount: show !== false,
-    showClaudeQuota: current.showClaudeQuota === true,
-    fileOpenDefault: current.fileOpenDefault,
-    quotaColorTheme: current.quotaColorTheme,
-    detachedWindowBounds: current.detachedWindowBounds,
-    compatState: current.compatState,
-  });
+  const next = buildMergedStore(current, { showCollapsedGroupCount: show !== false });
   if (filePath) {
     atomicWriteJson(filePath, next);
   }
@@ -306,16 +319,7 @@ export function updateShowCollapsedGroupCountPref(filePath, show) {
  */
 export function updateShowClaudeQuotaPref(filePath, show) {
   const current = readUiPrefsStore(filePath);
-  const next = buildStoreObject({
-    conv: { convWidthMode: current.convWidthMode, convMaxWidth: current.convMaxWidth },
-    thinkingSource: current.thinkingTranslateSource,
-    showCollapsedGroupCount: current.showCollapsedGroupCount !== false,
-    showClaudeQuota: show === true,
-    fileOpenDefault: current.fileOpenDefault,
-    quotaColorTheme: current.quotaColorTheme,
-    detachedWindowBounds: current.detachedWindowBounds,
-    compatState: current.compatState,
-  });
+  const next = buildMergedStore(current, { showClaudeQuota: show === true });
   if (filePath) {
     atomicWriteJson(filePath, next);
   }
@@ -327,16 +331,19 @@ export function updateShowClaudeQuotaPref(filePath, show) {
  */
 export function updateFileOpenDefaultPref(filePath, target) {
   const current = readUiPrefsStore(filePath);
-  const next = buildStoreObject({
-    conv: { convWidthMode: current.convWidthMode, convMaxWidth: current.convMaxWidth },
-    thinkingSource: current.thinkingTranslateSource,
-    showCollapsedGroupCount: current.showCollapsedGroupCount !== false,
-    showClaudeQuota: current.showClaudeQuota === true,
-    fileOpenDefault: target,
-    quotaColorTheme: current.quotaColorTheme,
-    detachedWindowBounds: current.detachedWindowBounds,
-    compatState: current.compatState,
-  });
+  const next = buildMergedStore(current, { fileOpenDefault: target });
+  if (filePath) {
+    atomicWriteJson(filePath, next);
+  }
+  return next;
+}
+
+/**
+ * 更新并原子落盘 HTML 文件默认打开方式偏好（默认 chrome）。
+ */
+export function updateHtmlOpenDefaultPref(filePath, target) {
+  const current = readUiPrefsStore(filePath);
+  const next = buildMergedStore(current, { htmlOpenDefault: target });
   if (filePath) {
     atomicWriteJson(filePath, next);
   }
@@ -348,16 +355,7 @@ export function updateFileOpenDefaultPref(filePath, target) {
  */
 export function updateQuotaColorThemePref(filePath, theme) {
   const current = readUiPrefsStore(filePath);
-  const next = buildStoreObject({
-    conv: { convWidthMode: current.convWidthMode, convMaxWidth: current.convMaxWidth },
-    thinkingSource: current.thinkingTranslateSource,
-    showCollapsedGroupCount: current.showCollapsedGroupCount !== false,
-    showClaudeQuota: current.showClaudeQuota === true,
-    fileOpenDefault: current.fileOpenDefault,
-    quotaColorTheme: theme,
-    detachedWindowBounds: current.detachedWindowBounds,
-    compatState: current.compatState,
-  });
+  const next = buildMergedStore(current, { quotaColorTheme: theme });
   if (filePath) {
     atomicWriteJson(filePath, next);
   }
@@ -391,15 +389,8 @@ export function updateDetachedWindowBoundsPref(filePath, { cascadeId = '', bound
   if (UUID_RE.test(cidLower)) {
     nextByCid[cidLower] = { ...cleanBounds, updatedAt: Date.now() };
   }
-  const next = buildStoreObject({
-    conv: { convWidthMode: current.convWidthMode, convMaxWidth: current.convMaxWidth },
-    thinkingSource: current.thinkingTranslateSource,
-    showCollapsedGroupCount: current.showCollapsedGroupCount !== false,
-    showClaudeQuota: current.showClaudeQuota === true,
-    fileOpenDefault: current.fileOpenDefault,
-    quotaColorTheme: current.quotaColorTheme,
+  const next = buildMergedStore(current, {
     detachedWindowBounds: { last: cleanBounds, byCid: nextByCid },
-    compatState: current.compatState,
   });
   if (filePath) {
     atomicWriteJson(filePath, next);
@@ -423,16 +414,7 @@ export function updateCompatStatePref(filePath, { lastOkHostVersion, dismissedSi
   ) {
     return current;
   }
-  const next = buildStoreObject({
-    conv: { convWidthMode: current.convWidthMode, convMaxWidth: current.convMaxWidth },
-    thinkingSource: current.thinkingTranslateSource,
-    showCollapsedGroupCount: current.showCollapsedGroupCount !== false,
-    showClaudeQuota: current.showClaudeQuota === true,
-    fileOpenDefault: current.fileOpenDefault,
-    quotaColorTheme: current.quotaColorTheme,
-    detachedWindowBounds: current.detachedWindowBounds,
-    compatState: merged,
-  });
+  const next = buildMergedStore(current, { compatState: merged });
   if (filePath) {
     atomicWriteJson(filePath, next);
   }

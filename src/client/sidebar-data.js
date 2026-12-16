@@ -1,14 +1,17 @@
 import {
   getLsCsrfToken,
   renderFileOpenSelectOptionsHtml,
+  renderHtmlOpenSelectOptionsHtml,
   renderQuotaColorThemeOptionsHtml,
   requestDetachConversation,
   setFileOpenDefaultPref,
+  setHtmlOpenDefaultPref,
   setQuotaColorThemePref,
   setShowClaudeQuotaPref,
   setShowCollapsedGroupCountPref,
   syncCollapsedGroupCountSwitchesInPlace,
   syncFileOpenDefaultControlsInPlace,
+  syncHtmlOpenDefaultControlsInPlace,
   syncQuotaColorThemeControlsInPlace,
   syncShowClaudeQuotaSwitchesInPlace,
   tryNativeSpaNavigateToConversation,
@@ -2735,10 +2738,21 @@ export function syncNativeSettingsModal() {
             <div class="flex items-center gap-1.5">
               <span>点击文件名默认打开方式</span>
             </div>
-            <span class="text-sm text-muted-foreground whitespace-pre-wrap">仅作用于文本/代码文件，配置左键默认打开工具；图片与会话报告保留内置预览，办公文档自动系统打开，安装包/二进制自动在文件管理器中定位（右键始终可自选）。</span>
+            <span class="text-sm text-muted-foreground whitespace-pre-wrap">作用于文本/代码文件，配置左键默认打开工具；图片与会话报告保留内置预览，办公文档自动系统打开，安装包/二进制自动在文件管理器中定位（右键始终可自选）。</span>
           </div>
           <div class="shrink-0">
             <select class="aq-stg-select" data-aq-file-open-select="1" aria-label="点击文件名默认打开方式">${renderFileOpenSelectOptionsHtml()}</select>
+          </div>
+        </div>
+        <div class="py-2 px-3 w-full bg-transparent flex justify-between gap-4 items-center flex-wrap">
+          <div class="flex-1 flex flex-col gap-0.5 min-w-[200px]">
+            <div class="flex items-center gap-1.5">
+              <span>HTML 文件默认打开方式</span>
+            </div>
+            <span class="text-sm text-muted-foreground whitespace-pre-wrap">配置点击 .html / .htm 链接时的默认打开程序（默认 Chrome，未安装时回退系统默认程序；带行号锚点仍按源码跳行，右键展示本机全部浏览器与编辑器）。</span>
+          </div>
+          <div class="shrink-0">
+            <select class="aq-stg-select" data-aq-html-open-select="1" aria-label="HTML 文件默认打开方式">${renderHtmlOpenSelectOptionsHtml()}</select>
           </div>
         </div>
         <div class="py-2 px-3 w-full bg-transparent flex justify-between gap-4 items-center">
@@ -2780,6 +2794,10 @@ export function syncNativeSettingsModal() {
     stgSelect?.addEventListener?.('change', () => {
       setFileOpenDefaultPref(stgSelect.value || 'builtin', { notifyDaemon: true });
     });
+    const stgHtmlSelect = extEl.querySelector('select[data-aq-html-open-select]');
+    stgHtmlSelect?.addEventListener?.('change', () => {
+      setHtmlOpenDefaultPref(stgHtmlSelect.value || 'chrome', { notifyDaemon: true });
+    });
     extEl.addEventListener('click', (ev) => {
       const quotaThemeBtn = ev.target?.closest?.('[data-aq-quota-theme-opt]');
       if (quotaThemeBtn) {
@@ -2807,6 +2825,7 @@ export function syncNativeSettingsModal() {
     syncCollapsedGroupCountSwitchesInPlace();
     syncShowClaudeQuotaSwitchesInPlace();
     syncFileOpenDefaultControlsInPlace();
+    syncHtmlOpenDefaultControlsInPlace();
     syncQuotaColorThemeControlsInPlace();
   }
 }

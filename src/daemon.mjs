@@ -110,6 +110,7 @@ import {
 import { TokenPricingManager } from './token-pricing.mjs';
 import { createUsageStatsManager } from './usage-stats.mjs';
 import {
+  DEFAULT_HTML_OPEN_DEFAULT,
   DEFAULT_QUOTA_COLOR_THEME,
   readUiPrefsStore,
   sanitizeCompatStatePref,
@@ -117,6 +118,7 @@ import {
   updateCompatStatePref,
   updateConversationWidthPref,
   updateFileOpenDefaultPref,
+  updateHtmlOpenDefaultPref,
   updateQuotaColorThemePref,
   updateShowClaudeQuotaPref,
   updateShowCollapsedGroupCountPref,
@@ -614,6 +616,7 @@ export async function runDaemon({
       showCollapsedGroupCount: store.showCollapsedGroupCount !== false,
       showClaudeQuota: store.showClaudeQuota === true,
       fileOpenDefault: store.fileOpenDefault || 'builtin',
+      htmlOpenDefault: store.htmlOpenDefault || DEFAULT_HTML_OPEN_DEFAULT,
       quotaColorTheme: store.quotaColorTheme || DEFAULT_QUOTA_COLOR_THEME,
       hostCompat: {
         hostVersion: compatBackend.hostVersion || '',
@@ -624,6 +627,7 @@ export async function runDaemon({
       externalEditors: {
         platform: editors.platform || process.platform,
         options: Array.isArray(editors.options) ? editors.options : [],
+        browserOptions: Array.isArray(editors.browserOptions) ? editors.browserOptions : [],
       },
       aiKeyConfigured: Boolean(effectiveAiKey),
       aiApiKey: userCfg.aiApiKey || '',
@@ -671,6 +675,11 @@ export async function runDaemon({
     }
     if (type === 'set-file-open-default') {
       const store = updateFileOpenDefaultPref(paths.uiPrefsFile, msg?.target);
+      await pushUiPrefsToAllSessions({ store });
+      return;
+    }
+    if (type === 'set-html-open-default') {
+      const store = updateHtmlOpenDefaultPref(paths.uiPrefsFile, msg?.target);
       await pushUiPrefsToAllSessions({ store });
       return;
     }
