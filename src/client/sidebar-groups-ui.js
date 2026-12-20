@@ -12,7 +12,6 @@ import {
   escapeHtml,
   isInstanceAlive,
   state,
-  translateUiText,
 } from './runtime.js';
 import {
   MAX_GROUP_DEPTH,
@@ -2475,14 +2474,9 @@ function getSidebarNavElements(sidebar) {
 
 function resolveNativeNavItemLabel(el) {
   if (!el) return '';
-  const raw = String(el.textContent || el.getAttribute('aria-label') || '')
+  return String(el.textContent || el.getAttribute('aria-label') || '')
     .replace(/\s+/g, ' ')
     .trim();
-  if (!raw) return '';
-  if (/[A-Za-z]/.test(raw) && typeof translateUiText === 'function') {
-    return translateUiText(raw, false) || raw;
-  }
-  return raw;
 }
 
 function isNativeSidebarNavItemActive(el) {

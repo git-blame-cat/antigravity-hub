@@ -4,38 +4,82 @@ export const INJECT_VERSION = '__AQ_VERSION__';
 const CODEX_THEME_CSS = __AQ_CODEX_THEME_CSS__;
 const ZH_UI_ENABLED = __AQ_ZH_UI__;
 
-// 方案二：通过 WebSocket 仅放行官方 Mendel 实验开关 `enable-i18n`，不改 app.asar、不开 devMode；
+// 方案二：通过 WebSocket 仅针对 GetMendelFlags 对应 streamId 放行官方实验开关 `enable-i18n`，
+// 不改 app.asar、不开 devMode，且不会误伤同一多路复用连接上的会话/工具流消息；
 // 原有 src/i18n-zh.mjs 与 src/client/i18n-dom.js 保留不删，运行期停用 DOM 文本替换。
 function installOfficialI18nGate() {
   if (!ZH_UI_ENABLED || typeof window === 'undefined' || typeof window.WebSocket !== 'function') return;
   if (window.__aqOfficialI18nPatched) return;
   const OrigWS = window.WebSocket;
   const onMsgDesc = Object.getOwnPropertyDescriptor(OrigWS.prototype, 'onmessage');
-  const patchFlagPayload = (data) => {
-    if (typeof data !== 'string' || !data.includes('"enable-i18n"')) return data;
-    const next = data
-      .replace(/("keyString"\s*:\s*"enable-i18n"\s*,\s*"disabled"\s*:\s*)true/g, '$1false')
-      .replace(/("disabled"\s*:\s*)true(\s*,\s*"keyString"\s*:\s*"enable-i18n")/g, '$1false$2');
-    return next;
-  };
-  const wrapMessageEvent = (ev) => {
-    if (!ev || typeof ev.data !== 'string' || !ev.data.includes('"enable-i18n"')) return ev;
-    const next = patchFlagPayload(ev.data);
-    if (next === ev.data) return ev;
-    return new MessageEvent('message', {
-      data: next,
-      origin: ev.origin,
-      lastEventId: ev.lastEventId,
-      source: ev.source,
-      ports: ev.ports,
-    });
-  };
+  const MENDEL_PROCEDURE = '/exa.language_server_pb.LanguageServerService/GetMendelFlags';
   const PatchedWS = function (url, protocols) {
     const sock = protocols !== undefined ? new OrigWS(url, protocols) : new OrigWS(url);
     if (!String(url || '').includes('/connect-websocket')) {
       return sock;
     }
+    const mendelStreamIds = new Set();
+    const origSend = sock.send.bind(sock);
+    sock.send = function (data) {
+      if (typeof data === 'string' && data.includes('/GetMendelFlags')) {
+        try {
+          const frame = JSON.parse(data);
+          if (
+            frame?.type === 'start' &&
+            frame?.procedure === MENDEL_PROCEDURE &&
+            typeof frame?.streamId === 'string' &&
+            frame.streamId
+          ) {
+            if (mendelStreamIds.size > 32) mendelStreamIds.clear();
+            mendelStreamIds.add(frame.streamId);
+          }
+        } catch {}
+      }
+      return origSend(data);
+    };
+    const wrapMessageEvent = (ev) => {
+      if (!mendelStreamIds.size || !ev || typeof ev.data !== 'string') return ev;
+      const raw = ev.data;
+      let hitStreamId = '';
+      for (const sid of mendelStreamIds) {
+        if (raw.includes(sid)) {
+          hitStreamId = sid;
+          break;
+        }
+      }
+      if (!hitStreamId) return ev;
+      try {
+        const frame = JSON.parse(raw);
+        if (!frame || frame.streamId !== hitStreamId) return ev;
+        if (frame.type === 'end') {
+          mendelStreamIds.delete(hitStreamId);
+          return ev;
+        }
+        if (frame.type !== 'data') return ev;
+        const exps = frame.payload?.experimentConfig?.experiments;
+        if (!Array.isArray(exps)) return ev;
+        let changed = false;
+        for (let i = 0; i < exps.length; i += 1) {
+          const item = exps[i];
+          if (item && item.keyString === 'enable-i18n' && item.disabled !== false) {
+            item.disabled = false;
+            changed = true;
+          }
+        }
+        if (!changed) return ev;
+        return new MessageEvent('message', {
+          data: JSON.stringify(frame),
+          origin: ev.origin,
+          lastEventId: ev.lastEventId,
+          source: ev.source,
+          ports: ev.ports,
+        });
+      } catch {
+        return ev;
+      }
+    };
     const origAdd = sock.addEventListener.bind(sock);
+    origAdd('close', () => mendelStreamIds.clear());
     sock.addEventListener = function (type, listener, opts) {
       if (type === 'message' && typeof listener === 'function') {
         return origAdd(type, (ev) => listener.call(sock, wrapMessageEvent(ev)), opts);
@@ -106,15 +150,11 @@ export function scheduleRender(flags) {
     if (flags.sidebar) d.sidebar = true;
     if (flags.turns) d.turns = true;
     if (flags.menus) d.menus = true;
-    if (flags.i18n) d.i18n = true;
-    if (flags.i18nSidebar) d.i18nSidebar = true;
   } else {
     d.chip = true;
     d.sidebar = true;
     d.turns = true;
     d.menus = true;
-    d.i18n = true;
-    d.i18nSidebar = true;
   }
   if (!state.renderRaf && renderFlushFn) {
     state.renderRaf = requestAnimationFrame(renderFlushFn);
@@ -330,8 +370,6 @@ export function initRuntime(fromDcl = false, retryBoot = null) {
       sidebar: false,
       turns: false,
       menus: false,
-      i18n: false,
-      i18nSidebar: false,
     },
     quotaTimer: null,
     trajStatusTimer: null,
@@ -480,9 +518,6 @@ export function initRuntime(fromDcl = false, retryBoot = null) {
     projScrollRaf: 0,
     convDragRaf: 0,
     historyTimers: new Set(),
-    i18nTextCache: new WeakMap(),
-    i18nAttrCache: new WeakMap(),
-    i18nCtrlSigCache: new WeakMap(),
     turnsRenderSeq: 0,
     latestSidebarDomInfo: null,
     groupsBodyHeight: (() => {

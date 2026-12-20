@@ -1541,6 +1541,20 @@ export async function runDaemon({
 
         await ipc.attachSessionRpc(session);
 
+        // Electron 44 下需先启用 Page 域，Page.addScriptToEvaluateOnNewDocument 才会在页面刷新时早于 main.js 执行，
+        // 确保官方 enable-i18n WebSocket 拦截先于 GetMendelFlags 请求安装。
+        if (client.isOpen()) {
+          const pageEnableRes = await client.send('Page.enable');
+          if (!pageEnableRes) {
+            log(`[daemon] Page.enable timed out or failed for target ${target.id}`);
+          }
+          const docRes = await client.send('Page.addScriptToEvaluateOnNewDocument', { source: script });
+          session.evalScriptId = docRes?.result?.identifier || null;
+          if (!session.evalScriptId) {
+            log(`[daemon] Page.addScriptToEvaluateOnNewDocument failed for target ${target.id}`);
+          }
+        }
+
         await client.send('Runtime.evaluate', { expression: script, returnByValue: false });
         if (deferredBounds) {
           session.boundsRestorePromise = applyDetachedWindowBounds(session, deferredBounds.bounds, {
@@ -1550,10 +1564,6 @@ export async function runDaemon({
           });
         }
         await hydrateSession(session);
-        if (client.isOpen()) {
-          const docRes = await client.send('Page.addScriptToEvaluateOnNewDocument', { source: script });
-          session.evalScriptId = docRes?.result?.identifier || null;
-        }
       } finally {
         attachingIds.delete(target.id);
         if (attachingPromises.get(target.id) === runAttach) {

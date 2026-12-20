@@ -27,9 +27,6 @@ import {
   triggerSystemFileOpen,
 } from './compat-window-files.js';
 import {
-  TURN_CHROME_SELECTOR,
-} from './i18n-dom.js';
-import {
   ensureMentionProvidersPatched,
   forEachLiveMentionProvider,
 } from './mention.js';
@@ -1114,22 +1111,17 @@ const renderAllRafCallback = () => {
   let runSidebar = dirty.sidebar;
   let runTurns = dirty.turns;
   let runMenus = dirty.menus;
-  let runI18n = dirty.i18n;
-  let runI18nSidebar = dirty.i18nSidebar;
   dirty.chip = false;
   dirty.sidebar = false;
   dirty.turns = false;
   dirty.menus = false;
-  dirty.i18n = false;
-  dirty.i18nSidebar = false;
 
   ensureWebContextMenuMode();
   if (syncCascadeRoute()) {
     runChip = true;
     runSidebar = true;
     runTurns = true;
-    runI18n = true;
-    runI18nSidebar = true;
+    runMenus = true;
   }
   if (runChip) {
     ensureQuotaChip();
@@ -1168,9 +1160,6 @@ const renderAllRafCallback = () => {
     syncNativeSettingsModal();
     ensureMentionProvidersPatched();
     syncTitlebarDetachButton();
-  }
-  if (runI18n && !runMenus) {
-    syncNativeSettingsModal();
   }
 };
 
@@ -1839,8 +1828,6 @@ export function startLifecycle() {
     let dirtySidebar = false;
     let dirtyTurns = false;
     let dirtyMenus = false;
-    let dirtyI18n = false;
-    let dirtyI18nSidebar = false;
 
     for (let i = 0; i < mutations.length; i++) {
       const m = mutations[i];
@@ -1857,13 +1844,8 @@ export function startLifecycle() {
         if (el.closest?.(POPUP_CHROME_SELECTOR)) {
           shouldFlushNow = true;
           dirtyMenus = true;
-          dirtyI18n = true;
         } else if (el.closest?.('.bg-sidebar:not([data-testid="title-menu-bar"])')) {
           dirtySidebar = true;
-          dirtyI18n = true;
-          dirtyI18nSidebar = true;
-        } else if (el.closest?.(TURN_CHROME_SELECTOR)) {
-          dirtyI18n = true;
         }
         continue;
       }
@@ -1888,7 +1870,6 @@ export function startLifecycle() {
         if (el.closest?.(POPUP_CHROME_SELECTOR)) {
           shouldFlushNow = true;
           dirtyMenus = true;
-          dirtyI18n = true;
           continue;
         }
         if (m.addedNodes?.length) {
@@ -1903,28 +1884,21 @@ export function startLifecycle() {
           if (hitPopup) {
             shouldFlushNow = true;
             dirtyMenus = true;
-            dirtyI18n = true;
           }
         }
         if (el.closest?.('.bg-sidebar:not([data-testid="title-menu-bar"])')) {
           dirtySidebar = true;
-          dirtyI18n = true;
-          dirtyI18nSidebar = true;
         } else if (el.closest?.('#antigravity\\.agentSidePanelInputBox')) {
           dirtyChip = true;
           dirtyTurns = true;
-          dirtyI18n = true;
         } else if (el.closest?.('[data-testid="conversation-view"]')) {
           dirtyTurns = true;
           dirtyChip = true;
-          dirtyI18n = true;
         } else {
           dirtyChip = true;
           dirtySidebar = true;
           dirtyTurns = true;
           dirtyMenus = true;
-          dirtyI18n = true;
-          dirtyI18nSidebar = true;
         }
       }
     }
@@ -1935,14 +1909,12 @@ export function startLifecycle() {
     if (dirtyTurns || dirtyChip) {
       syncConversationViewportScroll();
     }
-    if (dirtyChip || dirtySidebar || dirtyTurns || dirtyMenus || dirtyI18n) {
+    if (dirtyChip || dirtySidebar || dirtyTurns || dirtyMenus) {
       scheduleRender({
         chip: dirtyChip,
         sidebar: dirtySidebar,
         turns: dirtyTurns,
         menus: dirtyMenus,
-        i18n: dirtyI18n,
-        i18nSidebar: dirtyI18nSidebar,
       });
     }
   });
@@ -3121,9 +3093,6 @@ export function startLifecycle() {
     state.turnTooltipAnchor = null;
     state.ctxTooltipAnchor = null;
     state.quotaTooltipAnchor = null;
-    state.i18nTextCache = null;
-    state.i18nAttrCache = null;
-    state.i18nCtrlSigCache = null;
     document.getElementById('aq-codex-theme')?.remove();
     document.getElementById('aq-style')?.remove();
     document.getElementById('aq-detach-boot-style')?.remove();
