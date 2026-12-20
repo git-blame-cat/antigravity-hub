@@ -1,12 +1,79 @@
 import BASE_STYLE_CSS from './styles.css';
-import { translateUiText as rawTranslateUiText } from '../i18n-zh.mjs';
 
 export const INJECT_VERSION = '__AQ_VERSION__';
 const CODEX_THEME_CSS = __AQ_CODEX_THEME_CSS__;
 const ZH_UI_ENABLED = __AQ_ZH_UI__;
 
-export function translateUiText(text, allowRules = true) {
-  return ZH_UI_ENABLED ? rawTranslateUiText(text, allowRules) : null;
+// 方案二：通过 WebSocket 仅放行官方 Mendel 实验开关 `enable-i18n`，不改 app.asar、不开 devMode；
+// 原有 src/i18n-zh.mjs 与 src/client/i18n-dom.js 保留不删，运行期停用 DOM 文本替换。
+function installOfficialI18nGate() {
+  if (!ZH_UI_ENABLED || typeof window === 'undefined' || typeof window.WebSocket !== 'function') return;
+  if (window.__aqOfficialI18nPatched) return;
+  const OrigWS = window.WebSocket;
+  const onMsgDesc = Object.getOwnPropertyDescriptor(OrigWS.prototype, 'onmessage');
+  const patchFlagPayload = (data) => {
+    if (typeof data !== 'string' || !data.includes('"enable-i18n"')) return data;
+    const next = data
+      .replace(/("keyString"\s*:\s*"enable-i18n"\s*,\s*"disabled"\s*:\s*)true/g, '$1false')
+      .replace(/("disabled"\s*:\s*)true(\s*,\s*"keyString"\s*:\s*"enable-i18n")/g, '$1false$2');
+    return next;
+  };
+  const wrapMessageEvent = (ev) => {
+    if (!ev || typeof ev.data !== 'string' || !ev.data.includes('"enable-i18n"')) return ev;
+    const next = patchFlagPayload(ev.data);
+    if (next === ev.data) return ev;
+    return new MessageEvent('message', {
+      data: next,
+      origin: ev.origin,
+      lastEventId: ev.lastEventId,
+      source: ev.source,
+      ports: ev.ports,
+    });
+  };
+  const PatchedWS = function (url, protocols) {
+    const sock = protocols !== undefined ? new OrigWS(url, protocols) : new OrigWS(url);
+    if (!String(url || '').includes('/connect-websocket')) {
+      return sock;
+    }
+    const origAdd = sock.addEventListener.bind(sock);
+    sock.addEventListener = function (type, listener, opts) {
+      if (type === 'message' && typeof listener === 'function') {
+        return origAdd(type, (ev) => listener.call(sock, wrapMessageEvent(ev)), opts);
+      }
+      if (type === 'message' && listener && typeof listener.handleEvent === 'function') {
+        return origAdd(type, { handleEvent: (ev) => listener.handleEvent(wrapMessageEvent(ev)) }, opts);
+      }
+      return origAdd(type, listener, opts);
+    };
+    if (onMsgDesc?.set) {
+      let userHandler = null;
+      Object.defineProperty(sock, 'onmessage', {
+        get: () => userHandler,
+        set: (fn) => {
+          userHandler = fn;
+          onMsgDesc.set.call(
+            sock,
+            typeof fn === 'function' ? (ev) => fn.call(sock, wrapMessageEvent(ev)) : fn
+          );
+        },
+        configurable: true,
+      });
+    }
+    return sock;
+  };
+  PatchedWS.prototype = OrigWS.prototype;
+  PatchedWS.CONNECTING = OrigWS.CONNECTING;
+  PatchedWS.OPEN = OrigWS.OPEN;
+  PatchedWS.CLOSING = OrigWS.CLOSING;
+  PatchedWS.CLOSED = OrigWS.CLOSED;
+  window.WebSocket = PatchedWS;
+  window.__aqOfficialI18nPatched = true;
+}
+
+installOfficialI18nGate();
+
+export function translateUiText(_text, _allowRules = true) {
+  return null;
 }
 
 export const TURN_TOOLTIP_DELAY_MS = 180;
@@ -16,7 +83,7 @@ export const QUOTA_RUNNING_INTERVAL_MS = 30_000;
 export const TRAJ_STATUS_POLL_MS = 4_000;
 export const OPTIMISTIC_SEND_GRACE_MS = 10_000;
 export const COMPOSER_BUSY_SELECTOR =
-  '[data-testid="cancel-button"], [data-testid="stop-button"], button[aria-label*="Stop" i], button[aria-label*="Cancel" i]';
+  '[data-testid="cancel-button"], [data-testid="stop-button"], button[aria-label*="Stop" i], button[aria-label*="Cancel" i], button[aria-label*="停止"], button[aria-label*="取消"]';
 
 export const MIN_CONV_WIDTH = 560;
 export const MAX_CONV_WIDTH = 8192;

@@ -17,9 +17,6 @@ import {
   tryNativeSpaNavigateToConversation,
 } from './compat-window-files.js';
 import {
-  applyUiTranslations,
-} from './i18n-dom.js';
-import {
   SVG_CHEVRON,
   SVG_CLOSE,
   SVG_EDIT,
@@ -2026,7 +2023,6 @@ export function openNativeConversationContextMenu(
       }
       syncNativeConversationMenus();
       refreshOpenNativeMenuFolders();
-      applyUiTranslations();
       return;
     }
     if (tries++ < 5) {

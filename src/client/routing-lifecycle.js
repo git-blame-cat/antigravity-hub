@@ -28,7 +28,6 @@ import {
 } from './compat-window-files.js';
 import {
   TURN_CHROME_SELECTOR,
-  applyUiTranslations,
 } from './i18n-dom.js';
 import {
   ensureMentionProvidersPatched,
@@ -1170,11 +1169,8 @@ const renderAllRafCallback = () => {
     ensureMentionProvidersPatched();
     syncTitlebarDetachButton();
   }
-  if (runI18n) {
-    applyUiTranslations({ includeSidebar: runI18nSidebar || runSidebar });
-    if (!runMenus) {
-      syncNativeSettingsModal();
-    }
+  if (runI18n && !runMenus) {
+    syncNativeSettingsModal();
   }
 };
 
