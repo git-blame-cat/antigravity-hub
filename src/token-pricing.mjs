@@ -37,14 +37,15 @@ function modelEntry(provider, short, long = null, quotaMultiplier = 1) {
 }
 
 /**
- * Official standard API USD rates per 1M tokens, checked 2026-12-02:
+ * Official standard API USD rates per 1M tokens, checked 2026-12-20:
  * - Google Gemini API / Vertex AI Global: https://ai.google.dev/gemini-api/docs/pricing
  * - Anthropic Claude API: https://docs.anthropic.com/en/docs/about-claude/pricing
  * - Google Cloud Vertex AI MaaS (GPT-OSS 120B): https://cloud.google.com/vertex-ai/generative-ai/pricing
  *
- * Pricing notes (as of 2026-12-10):
+ * Pricing notes (as of 2026-12-20):
+ * - Gemini Helium (`gemini-helium` / `gemini-4-helium`): unified 1M context, $1.50 input / $0.075 cache read / $7.50 output (1x quota multiplier in Antigravity)
  * - Gemini 4 Carbon: standard API rate $4.00 input / $0.20 cache read / $20.00 output, billed at 3x quota multiplier in Antigravity ($12.00 / $0.60 / $60.00 effective)
- * - Gemini 4 Argon: standard rate $4.00 input / $0.20 cache read / $20.00 output (effective 2026-12-01 after Nov 30 intro ended)
+ * - Gemini 4 Argon: standard rate $4.00 input / $0.20 cache read / $20.00 output (routed to Carbon rates after 2026-12-15 retirement)
  * - Gemini 3.8 Flash & 3.7 Flash: introductory $0.75 input / $0.075 cache read / $3.75 output (through 2026-12-31; doubles Jan 1, 2027)
  */
 export const MODEL_PRICES = Object.freeze({
@@ -52,6 +53,7 @@ export const MODEL_PRICES = Object.freeze({
   'gemini-4-carbon': modelEntry('google', priceTier(4.0, 0.2, 20.0), null, 3),
   'gemini-4-argon': modelEntry('google', priceTier(4.0, 0.2, 20.0)),
   'gemini-4-hydrogen': modelEntry('google', priceTier(1.5, 0.075, 7.5)),
+  'gemini-4-helium': modelEntry('google', priceTier(1.5, 0.075, 7.5)),
   'gemini-3.8-flash': modelEntry('google', priceTier(0.75, 0.075, 3.75)),
   'gemini-3.7-flash': modelEntry('google', priceTier(0.75, 0.075, 3.75)),
   'gemini-3.6-flash': modelEntry('google', priceTier(0.75, 0.075, 3.75)),
@@ -89,12 +91,14 @@ function matchSingleModelToken(raw) {
   if (!s) return '';
   if (MODEL_PRICES[s]) return s;
 
-  if (/gemini[-\s]*4[-\s]*neon|orchestrator\s*\(\s*neon\s*\)/.test(s)) return 'gemini-4-neon';
-  if (/gemini[-\s]*4[-\s]*carbon|orchestrator\s*\(\s*carbon\s*\)/.test(s)) return 'gemini-4-carbon';
-  if (/gemini[-\s]*4[-\s]*argon|orchestrator\s*\(\s*argon\s*\)|gemini-pro-orchestrator/.test(s)) {
+  // Antigravity 新版展示名已省略“4”（如 Gemini Helium / Gemini Neon），正则保留可选版本号以兼容新旧格式
+  if (/gemini[-\s]*(?:4[-\s]*)?neon|orchestrator\s*\(\s*neon\s*\)/.test(s)) return 'gemini-4-neon';
+  if (/gemini[-\s]*(?:4[-\s]*)?carbon|orchestrator\s*\(\s*carbon\s*\)/.test(s)) return 'gemini-4-carbon';
+  if (/gemini[-\s]*(?:4[-\s]*)?argon|orchestrator\s*\(\s*argon\s*\)|gemini-pro-orchestrator/.test(s)) {
     return 'gemini-4-argon';
   }
-  if (/gemini[-\s]*4[-\s]*hydrogen|gemini-flash-worker-agy/.test(s)) return 'gemini-4-hydrogen';
+  if (/gemini[-\s]*(?:4[-\s]*)?helium|orchestrator\s*\(\s*helium\s*\)/.test(s)) return 'gemini-4-helium';
+  if (/gemini[-\s]*(?:4[-\s]*)?hydrogen|gemini-flash-worker-agy/.test(s)) return 'gemini-4-hydrogen';
 
   if (/gemini[-\s]*3\.8[-\s]*flash/.test(s)) return 'gemini-3.8-flash';
   if (/gemini[-\s]*3\.7[-\s]*flash/.test(s)) return 'gemini-3.7-flash';
