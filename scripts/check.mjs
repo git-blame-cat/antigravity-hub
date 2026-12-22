@@ -85,7 +85,7 @@ const ALLOWED_GLOBALS = new Set([
   'getComputedStyle', 'getSelection', 'globalThis', 'Headers', 'history', 'HTMLButtonElement', 'HTMLElement',
   'HTMLInputElement', 'HTMLSelectElement', 'HTMLTextAreaElement', 'InputEvent', 'Int16Array', 'Int32Array',
   'Int8Array', 'Intl', 'isFinite', 'isNaN', 'JSON', 'KeyboardEvent', 'localStorage', 'location', 'Map', 'Math',
-  'matchMedia', 'MouseEvent', 'MutationObserver', 'navigator', 'Node', 'NodeFilter', 'NodeList', 'Number', 'Object',
+  'matchMedia', 'MessageEvent', 'MouseEvent', 'MutationObserver', 'navigator', 'Node', 'NodeFilter', 'NodeList', 'Number', 'Object',
   'parseFloat', 'parseInt', 'performance', 'PointerEvent', 'PopStateEvent', 'process', 'Promise', 'Proxy',
   'queueMicrotask', 'Range', 'RangeError', 'ReadableStream', 'ReferenceError', 'Reflect', 'RegExp', 'Request',
   'requestAnimationFrame', 'cancelAnimationFrame', 'ResizeObserver', 'Response', 'screen', 'Selection',
