@@ -6,7 +6,7 @@ import { isSea } from 'node:sea';
 
 import { readAssetText, resolveSrcDir } from './daemon-config.mjs';
 
-const TOP_LEVEL_CLIENT_ASSETS = ['formatting.mjs', 'i18n-zh.mjs', 'codex-theme.css'];
+const TOP_LEVEL_CLIENT_ASSETS = ['formatting.mjs', 'i18n-zh.mjs', 'official-i18n-gate.mjs', 'codex-theme.css'];
 let cachedClientBuild = null;
 let cachedDevTemplate = null;
 
