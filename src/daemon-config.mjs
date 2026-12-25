@@ -119,7 +119,6 @@ export function migrateLegacyStateDir(paths) {
 
 const DEFAULT_USER_CONFIG = {
   codexTheme: true,
-  zhUi: true,
   antigravityExe: '',
   aiApiKey: '',
   aiEndpoint: '',
@@ -144,7 +143,6 @@ export function readUserConfig(stateDir) {
   }
   return {
     codexTheme: parsed.codexTheme !== false,
-    zhUi: parsed.zhUi !== false,
     antigravityExe: typeof parsed.antigravityExe === 'string' ? parsed.antigravityExe.trim() : '',
     aiApiKey: typeof parsed.aiApiKey === 'string' ? parsed.aiApiKey.trim() : '',
     aiEndpoint: typeof parsed.aiEndpoint === 'string' ? parsed.aiEndpoint.trim() : '',

@@ -143,15 +143,12 @@ export function ensureTooltipEl(id) {
   return el;
 }
 
-export function cancelActiveScrollRestore({ markReady = true } = {}) {
+export function cancelActiveScrollRestore() {
   const r = state.activeScrollRestore;
   if (!r) return;
   state.activeScrollRestore = null;
   if (r.timer) clearTimeout(r.timer);
   if (r.settleRaf) cancelAnimationFrame(r.settleRaf);
-  if (markReady && r.viewport) {
-    r.viewport.__aqReadyToRecord = true;
-  }
 }
 
 export function cleanupSlimScroll(stateKey) {

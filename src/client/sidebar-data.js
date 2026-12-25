@@ -114,7 +114,7 @@ export function bumpContextMenuProvider(provFiber) {
 }
 
 /**
- * 禁用 Electron 原生 NSMenu 右键，切回页面 DOM ContextMenu 以便完整汉化菜单与子菜单。
+ * 禁用 Electron 原生 NSMenu 右键，切回页面 DOM ContextMenu 以便注入侧边栏自定义右键菜单项。
  */
 export function ensureWebContextMenuMode() {
   if (state.contextMenuPatched) return true;
@@ -1362,8 +1362,9 @@ export function markConversationSendStarted(cid) {
   }
   state.pendingNewChatSendAt = 0;
   if (state.activeScrollRestore?.cidLower === cidLower) {
-    cancelActiveScrollRestore({ markReady: true });
+    cancelActiveScrollRestore();
   }
+  state.leftAtBottomByCid?.set(cidLower, true);
   state.optimisticRunningById.set(cidLower, {
     cascadeId: rawCid,
     startedAt: now,

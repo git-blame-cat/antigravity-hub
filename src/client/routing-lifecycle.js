@@ -97,6 +97,7 @@ import {
   findActiveConversationColumn,
   findActiveNativeMenus,
   findConversationSidebarRow,
+  findNativeReduxStore,
   formatConversationWidthLabel,
   isActiveComposerBusy,
   isConversationGrouped,
@@ -158,10 +159,7 @@ import {
   renderUsageStatsModal,
 } from './usage-stats.js';
 
-const MAX_CONV_SCROLL_MEMORY = 100;
-const SCROLL_AT_BOTTOM_EPSILON_PX = 48;
 const SCROLL_MOUNT_WAIT_MS = 300;
-const SCROLL_PAGINATED_SLICE_WAIT_MS = 1_500;
 
 function findReactFiberOnNode(node) {
   if (!node || typeof node !== 'object') return null;
@@ -190,69 +188,7 @@ function getViewportFiberOwnerCid(viewport) {
   return '';
 }
 
-function getMaxMountedStepIndex(viewport) {
-  if (!viewport || typeof viewport.querySelectorAll !== 'function') return -1;
-  const steps = viewport.querySelectorAll('[data-step-index]');
-  let maxNum = -1;
-  for (let i = 0; i < steps.length; i++) {
-    const raw = String(steps[i].getAttribute('data-step-index') || '').trim();
-    if (/^\d+$/.test(raw)) {
-      const n = Number.parseInt(raw, 10);
-      if (n > maxNum) maxNum = n;
-    }
-  }
-  return maxNum;
-}
-
-function getConversationStepWatermark(viewport) {
-  const maxDom = getMaxMountedStepIndex(viewport);
-  let f = findReactFiberOnNode(viewport);
-  let guard = 0;
-  while (f && guard++ < 12) {
-    const total = Number(f.memoizedProps?.trajectorySlice?.totalStepsLength);
-    if (Number.isFinite(total) && total > 0) {
-      return Math.max(maxDom, total);
-    }
-    f = f.return;
-  }
-  return maxDom;
-}
-
-function getPaginationHandle(viewport) {
-  const root = findReactFiberOnNode(viewport);
-  if (!root) return null;
-  try {
-    const stack = [root.child];
-    let visited = 0;
-    while (stack.length > 0 && visited++ < 36) {
-      const node = stack.pop();
-      if (!node) continue;
-      const pRef = node.memoizedProps?.paginationRef;
-      const cur = pRef && typeof pRef === 'object' ? pRef.current : null;
-      if (cur && typeof cur.navigateTo === 'function') {
-        return cur;
-      }
-      if (node.sibling) stack.push(node.sibling);
-      if (node.child) stack.push(node.child);
-    }
-  } catch {}
-  return null;
-}
-
-function countTurnsPayloadSummary(payload, cidLower) {
-  if (!payload || !cidLower) return { matches: false, turnCount: 0, totalCalls: 0 };
-  if (String(payload.cascadeId || '').trim().toLowerCase() !== cidLower) {
-    return { matches: false, turnCount: 0, totalCalls: 0 };
-  }
-  const turns = Array.isArray(payload.turns) ? payload.turns : [];
-  let totalCalls = 0;
-  for (let i = 0; i < turns.length; i++) {
-    totalCalls += Number(turns[i]?.calls || 0);
-  }
-  return { matches: true, turnCount: turns.length, totalCalls };
-}
-
-function isConversationUnreadNow(cidLower, saved = null) {
+function isConversationUnreadNow(cidLower) {
   if (!cidLower) return false;
   const row = findConversationSidebarRow(cidLower);
   if (row) {
@@ -276,43 +212,7 @@ function isConversationUnreadNow(cidLower, saved = null) {
       return false;
     }
   }
-  const leftAtMs = Number(saved?.leftAt) || 0;
-  const meta = state.trajMetaById[cidLower];
-  if (meta) {
-    if (meta.markedAsUnread) return true;
-    if (leftAtMs > 0 && !meta.killed && !meta.running && !meta.subagentRunning) {
-      const baselineMs = Math.max(leftAtMs, Number(meta.lastUserViewMs) || 0);
-      if (meta.lastModifiedMs > 0 && meta.lastModifiedMs > baselineMs + 500) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-function hasTurnsPayloadAdvanced(payload, cidLower, saved) {
-  if (!payload || !cidLower || !saved) return false;
-  if (String(payload.cascadeId || '').trim().toLowerCase() !== cidLower) return false;
-  const turns = Array.isArray(payload.turns) ? payload.turns : [];
-  if (turns.length === 0) return false;
-  const lastTurn = turns[turns.length - 1] || {};
-  const leftAt = Number(saved.leftAt) || 0;
-  if (leftAt > 0 && Number(lastTurn.startTsMs) > leftAt + 500) {
-    return true;
-  }
-  if (saved.turnCount > 0 && turns.length > saved.turnCount) {
-    return true;
-  }
-  if (saved.totalCalls > 0) {
-    let totalCalls = 0;
-    for (let i = 0; i < turns.length; i++) {
-      totalCalls += Number(turns[i]?.calls || 0);
-    }
-    if (totalCalls > saved.totalCalls) {
-      return true;
-    }
-  }
-  return false;
+  return Boolean(state.trajMetaById[cidLower]?.markedAsUnread);
 }
 
 function findConversationScrollViewport(viewEl) {
@@ -337,119 +237,6 @@ function findConversationScrollViewport(viewEl) {
   return { viewEl: root, viewport, cidLower };
 }
 
-function isConversationCurrentlyRunning(cidLower) {
-  if (!cidLower) return false;
-  const meta = state.trajMetaById[cidLower];
-  if (
-    meta &&
-    !meta.killed &&
-    (meta.running || meta.waiting || meta.subagentRunning || meta.subagentWaiting)
-  ) {
-    return true;
-  }
-  const opt = state.optimisticRunningById.get(cidLower);
-  if (opt && Date.now() < opt.until) return true;
-  if (extractCascadeId().toLowerCase() === cidLower && isActiveComposerBusy()) return true;
-  const row = findConversationSidebarRow(cidLower);
-  if (
-    row?.querySelector?.(
-      '[data-testid="status-loading-spinner"], [data-testid="status-task-running"], [data-testid="attention-dot"]'
-    )
-  ) {
-    return true;
-  }
-  return false;
-}
-
-function didSavedConversationAdvance(cidLower, saved, viewport = null) {
-  if (!cidLower || !saved) return false;
-  const row = findConversationSidebarRow(cidLower);
-  if (
-    row &&
-    !saved.wasRunning &&
-    row.querySelector('[data-testid="status-loading-spinner"], [data-testid="status-task-running"], [data-testid="attention-dot"]')
-  ) {
-    return true;
-  }
-  const meta = state.trajMetaById[cidLower];
-  if (meta && !saved.wasRunning && !meta.killed && (meta.running || meta.waiting || meta.subagentRunning || meta.subagentWaiting)) {
-    return true;
-  }
-  if (typeof saved.stepWatermark === 'number' && saved.stepWatermark >= 0 && viewport) {
-    const curWatermark = getConversationStepWatermark(viewport);
-    if (curWatermark > saved.stepWatermark) {
-      return true;
-    }
-  }
-  if (hasTurnsPayloadAdvanced(state.turnsPayload, cidLower, saved)) {
-    return true;
-  }
-  return false;
-}
-
-function persistConvScrollMemoryNow() {
-  if (state.convScrollPersistTimer) {
-    clearTimeout(state.convScrollPersistTimer);
-    state.convScrollPersistTimer = null;
-  }
-  if (state.convScrollIdleDirty) {
-    state.convScrollIdleDirty = false;
-    try {
-      const { viewport, cidLower } = findConversationScrollViewport(null);
-      if (
-        cidLower &&
-        viewport?.isConnected &&
-        viewport.__aqReadyToRecord &&
-        viewport.__aqCid === cidLower &&
-        state.activeScrollRestore?.viewport !== viewport
-      ) {
-        recordConversationScrollState(cidLower, viewport, { skipPersistSchedule: true });
-      }
-    } catch {}
-  }
-  try {
-    if (typeof sessionStorage === 'undefined') return;
-    const entries = [...state.convScrollMemory.entries()].slice(-MAX_CONV_SCROLL_MEMORY);
-    sessionStorage.setItem('aq_conv_scroll_v5', JSON.stringify(entries));
-  } catch {}
-}
-
-function schedulePersistConvScrollMemory() {
-  if (state.convScrollPersistTimer || state.disposed) return;
-  state.convScrollPersistTimer = setTimeout(() => {
-    state.convScrollPersistTimer = null;
-    if (!state.disposed) persistConvScrollMemoryNow();
-  }, 250);
-}
-
-function scheduleScrollIdlePersist() {
-  if (state.disposed) return;
-  state.convScrollIdleDirty = true;
-  if (state.convScrollPersistTimer) {
-    clearTimeout(state.convScrollPersistTimer);
-  }
-  state.convScrollPersistTimer = setTimeout(() => {
-    state.convScrollPersistTimer = null;
-    if (!state.disposed) persistConvScrollMemoryNow();
-  }, 200);
-}
-
-function setConvScrollMemoryEntry(cidLower, entry, { skipPersistSchedule = false } = {}) {
-  if (!cidLower || !entry) return;
-  if (state.convScrollMemory.has(cidLower)) {
-    state.convScrollMemory.delete(cidLower);
-  }
-  state.convScrollMemory.set(cidLower, entry);
-  while (state.convScrollMemory.size > MAX_CONV_SCROLL_MEMORY) {
-    const oldestKey = state.convScrollMemory.keys().next().value;
-    if (!oldestKey) break;
-    state.convScrollMemory.delete(oldestKey);
-  }
-  if (!skipPersistSchedule) {
-    schedulePersistConvScrollMemory();
-  }
-}
-
 function getAutoScrollHandle(viewport) {
   let f = findReactFiberOnNode(viewport);
   let guard = 0;
@@ -467,6 +254,88 @@ function getAutoScrollHandle(viewport) {
   return null;
 }
 
+function getTrajectoryTotalStepsFromViewport(viewport, cidLower) {
+  let f = findReactFiberOnNode(viewport);
+  let guard = 0;
+  while (f && guard++ < 12) {
+    const total = Number(f.memoizedProps?.trajectorySlice?.totalStepsLength);
+    if (Number.isFinite(total) && total > 0) return total;
+    f = f.return;
+  }
+  return Number(state.trajMetaById[cidLower]?.stepCount) || 0;
+}
+
+function getNativeStoredScrollPos(cidLower) {
+  if (!cidLower) return null;
+  try {
+    const spMap = findNativeReduxStore()?.getState?.()?.conversation?.scrollPositions;
+    if (!spMap || typeof spMap !== 'object') return null;
+    if (spMap[cidLower]) return spMap[cidLower];
+    const keys = Object.keys(spMap);
+    for (let i = 0; i < keys.length; i += 1) {
+      if (keys[i].toLowerCase() === cidLower) return spMap[keys[i]];
+    }
+  } catch {}
+  return null;
+}
+
+function isViewportFollowingBottom(viewport) {
+  if (!viewport || !viewport.isConnected) return false;
+  const maxScroll = Math.max(
+    0,
+    (Number(viewport.scrollHeight) || 0) - (Number(viewport.clientHeight) || 0)
+  );
+  const dist = maxScroll - (Number(viewport.scrollTop) || 0);
+  // Antigravity AutoScroll 在跟随底部时将 overflowAnchor 置为 'none'
+  return viewport.style?.overflowAnchor === 'none' || dist <= 64;
+}
+
+function recordViewportBottomHint(viewport, cidLower) {
+  if (!cidLower || !viewport || !viewport.isConnected) return;
+  if (state.activeScrollRestore?.viewport === viewport) return;
+  const map = state.leftAtBottomByCid;
+  if (!map) return;
+  map.set(cidLower, isViewportFollowingBottom(viewport));
+  while (map.size > 100) {
+    const oldest = map.keys().next().value;
+    if (!oldest) break;
+    map.delete(oldest);
+  }
+}
+
+function shouldFixNativeFollowBottomOnEnter(cidLower, viewport) {
+  if (!cidLower) return false;
+  // 命中官方 Bug 1：离开前处于底部（含运行中/刚发送消息时离开），却被官方记成 wasFollowingBottomAtIdle: false
+  if (state.leftAtBottomByCid?.get(cidLower) === true) {
+    return true;
+  }
+  // 命中官方 Bug 2：官方自己记录了 wasFollowingBottomAtIdle: true，但离开后步骤数增长导致官方 wa 回退到旧 scrollTop
+  const sp = getNativeStoredScrollPos(cidLower);
+  if (sp && sp.wasFollowingBottomAtIdle === true) {
+    const curTotalSteps = getTrajectoryTotalStepsFromViewport(viewport, cidLower);
+    if (curTotalSteps > (Number(sp.totalStepsLength) || 0)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function forceNativeScrollToBottom(viewport) {
+  if (!viewport) return;
+  const handle = getAutoScrollHandle(viewport);
+  try {
+    // 调用官方 AutoScroll.forceScrollToBottom()，同步 handOver 停掉 S4b 定时回滚并开启自动跟底
+    handle?.forceScrollToBottom?.();
+  } catch {}
+  const maxScroll = Math.max(
+    0,
+    (Number(viewport.scrollHeight) || 0) - (Number(viewport.clientHeight) || 0)
+  );
+  if (Math.abs((Number(viewport.scrollTop) || 0) - maxScroll) > 2) {
+    viewport.scrollTop = maxScroll;
+  }
+}
+
 function stopNativeAutoScroll(viewport) {
   if (!viewport) return;
   const handle = getAutoScrollHandle(viewport);
@@ -476,19 +345,6 @@ function stopNativeAutoScroll(viewport) {
   try {
     if (viewport.style) viewport.style.overflowAnchor = 'auto';
   } catch {}
-}
-
-function forceNativeScrollToBottom(viewport) {
-  if (!viewport) return;
-  const handle = getAutoScrollHandle(viewport);
-  try {
-    handle?.forceScrollToBottom?.();
-  } catch {}
-  const maxScroll = Math.max(
-    0,
-    (Number(viewport.scrollHeight) || 0) - (Number(viewport.clientHeight) || 0)
-  );
-  viewport.scrollTop = maxScroll;
 }
 
 function findAutoScrollSpacerResetFn(viewport) {
@@ -551,231 +407,6 @@ function healStaleAutoScrollMinHeight(targetViewport = null) {
   }
 }
 
-function isViewportVisuallyAtBottom(viewport, scrollTop, maxScroll) {
-  const latestEl = viewport?.querySelector?.('[data-turn-content="latest"]');
-  if (latestEl && typeof latestEl.getBoundingClientRect === 'function') {
-    const vpRect = viewport.getBoundingClientRect();
-    const lRect = latestEl.getBoundingClientRect();
-    if (vpRect.height > 0 && lRect.height > 0) {
-      return lRect.bottom - vpRect.bottom <= SCROLL_AT_BOTTOM_EPSILON_PX;
-    }
-  }
-  if (viewport?.querySelector?.('[data-testid="detached-window-spacer"]')) {
-    return false;
-  }
-  return maxScroll - scrollTop <= SCROLL_AT_BOTTOM_EPSILON_PX;
-}
-
-function isViewportNativeParked(viewport, scrollTop, maxScroll) {
-  if (!viewport) return false;
-  if (isViewportVisuallyAtBottom(viewport, scrollTop, maxScroll)) {
-    return false;
-  }
-  const host = viewport.closest?.('[data-autoscroll-overlay-host]') || null;
-  const jumpBtn = host?.querySelector?.(':scope > button') || null;
-  if (jumpBtn && jumpBtn.getAttribute('aria-hidden') !== 'true') {
-    return true;
-  }
-  if (viewport.style?.overflowAnchor === 'auto') {
-    return true;
-  }
-  if (viewport.querySelector?.('[data-testid="detached-window-spacer"]')) {
-    return true;
-  }
-  return false;
-}
-
-const MIN_PAGINATED_SAFE_TOP_PX = 32;
-
-function captureViewportStepAnchor(viewport) {
-  if (
-    !viewport ||
-    typeof viewport.querySelectorAll !== 'function' ||
-    typeof viewport.getBoundingClientRect !== 'function'
-  ) {
-    return null;
-  }
-  const steps = viewport.querySelectorAll('[data-step-index]');
-  if (!steps || steps.length === 0) return null;
-  const vpRect = viewport.getBoundingClientRect();
-  if (vpRect.height <= 0) return null;
-  let chosen = null;
-  let chosenRect = null;
-  for (let i = 0; i < steps.length; i++) {
-    const el = steps[i];
-    const r = el.getBoundingClientRect();
-    if (r.height <= 0) continue;
-    if (r.bottom > vpRect.top + 4) {
-      chosen = el;
-      chosenRect = r;
-      break;
-    }
-  }
-  if (!chosen) {
-    chosen = steps[steps.length - 1];
-    chosenRect = chosen.getBoundingClientRect();
-    if (chosenRect.height <= 0) return null;
-  }
-  const rawIdx = chosen.getAttribute('data-step-index');
-  if (rawIdx === null || rawIdx === '') return null;
-  return {
-    anchorStepIndex: String(rawIdx),
-    anchorOffset: Math.round(chosenRect.top - vpRect.top),
-  };
-}
-
-function recordConversationScrollState(cidLower, viewport, { skipPersistSchedule = false } = {}) {
-  if (!cidLower || !viewport || !viewport.isConnected) return;
-  const scrollTop = Math.max(0, Number(viewport.scrollTop) || 0);
-  const scrollHeight = Math.max(0, Number(viewport.scrollHeight) || 0);
-  const clientHeight = Math.max(0, Number(viewport.clientHeight) || 0);
-  if (clientHeight <= 0 && scrollHeight <= 0) return;
-  const maxScroll = Math.max(0, scrollHeight - clientHeight);
-  const userScrolled = isViewportNativeParked(viewport, scrollTop, maxScroll);
-  const atBottom = !userScrolled;
-  const anchor = userScrolled ? captureViewportStepAnchor(viewport) : null;
-  const prev = state.convScrollMemory.get(cidLower) || null;
-  const summary = countTurnsPayloadSummary(state.turnsPayload, cidLower);
-  const wm = getConversationStepWatermark(viewport);
-  setConvScrollMemoryEntry(
-    cidLower,
-    {
-      scrollTop: userScrolled ? Math.round(scrollTop) : Math.round(maxScroll),
-      maxScroll: Math.round(maxScroll),
-      atBottom,
-      userScrolled,
-      anchorStepIndex: anchor ? anchor.anchorStepIndex : '',
-      anchorOffset: anchor ? anchor.anchorOffset : 0,
-      stepWatermark: wm >= 0 ? wm : (prev?.stepWatermark ?? -1),
-      leftAt: Date.now(),
-      turnCount: summary.matches ? summary.turnCount : (prev?.turnCount || 0),
-      totalCalls: summary.matches ? summary.totalCalls : (prev?.totalCalls || 0),
-      wasRunning: isConversationCurrentlyRunning(cidLower),
-    },
-    { skipPersistSchedule }
-  );
-}
-
-function refreshSavedConversationReplyMarkers(cidLower) {
-  if (!cidLower) return;
-  const prev = state.convScrollMemory.get(cidLower);
-  if (!prev) return;
-  const summary = countTurnsPayloadSummary(state.turnsPayload, cidLower);
-  const turnCount = summary.matches ? summary.turnCount : (prev.turnCount || 0);
-  const totalCalls = summary.matches ? summary.totalCalls : (prev.totalCalls || 0);
-  const { viewport, cidLower: vpCid } = findConversationScrollViewport(null);
-  const curWm = viewport && vpCid === cidLower ? getConversationStepWatermark(viewport) : -1;
-  const stepWatermark = curWm >= 0 ? curWm : (prev.stepWatermark ?? -1);
-  const wasRunning = isConversationCurrentlyRunning(cidLower);
-  if (
-    turnCount !== prev.turnCount ||
-    totalCalls !== (prev.totalCalls || 0) ||
-    stepWatermark !== (prev.stepWatermark ?? -1) ||
-    wasRunning !== prev.wasRunning
-  ) {
-    setConvScrollMemoryEntry(cidLower, {
-      ...prev,
-      turnCount,
-      totalCalls,
-      stepWatermark,
-      wasRunning,
-      leftAt: Date.now(),
-    });
-  }
-}
-
-function snapshotActiveConversationScrollBeforeLeave() {
-  state.convScrollIdleDirty = false;
-  const { viewport, cidLower } = findConversationScrollViewport(null);
-  if (!cidLower) return;
-  if (
-    viewport &&
-    viewport.isConnected &&
-    viewport.__aqReadyToRecord &&
-    viewport.__aqCid === cidLower &&
-    state.activeScrollRestore?.viewport !== viewport
-  ) {
-    recordConversationScrollState(cidLower, viewport);
-  } else {
-    refreshSavedConversationReplyMarkers(cidLower);
-  }
-}
-
-function resolveSavedScrollTarget(viewport, saved, currentMaxScroll) {
-  const savedMax = Math.max(0, Number(saved?.maxScroll) || 0);
-  const savedTop = Math.max(0, Number(saved?.scrollTop) || 0);
-  const isPaginatedSlice = savedMax > 0 && currentMaxScroll + 400 < savedMax;
-  const anchorIdx = String(saved?.anchorStepIndex || '').trim();
-  const anchorNum = /^\d+$/.test(anchorIdx) ? Number.parseInt(anchorIdx, 10) : NaN;
-  if (anchorIdx && typeof viewport?.querySelectorAll === 'function') {
-    const steps = viewport.querySelectorAll('[data-step-index]');
-    if (steps && steps.length > 0) {
-      let matchEl = null;
-      let exactMatched = false;
-      let minStepNum = Infinity;
-      let maxStepNum = -Infinity;
-      let nearestAfterEl = null;
-      let nearestAfterNum = Infinity;
-      for (let i = 0; i < steps.length; i++) {
-        const el = steps[i];
-        const raw = String(el.getAttribute('data-step-index') || '').trim();
-        if (raw === anchorIdx && !matchEl) {
-          matchEl = el;
-          exactMatched = true;
-        }
-        if (/^\d+$/.test(raw)) {
-          const n = Number.parseInt(raw, 10);
-          if (n < minStepNum) minStepNum = n;
-          if (n > maxStepNum) maxStepNum = n;
-          if (Number.isFinite(anchorNum) && n >= anchorNum && n < nearestAfterNum) {
-            nearestAfterNum = n;
-            nearestAfterEl = el;
-          }
-        }
-      }
-      if (!matchEl) {
-        if (Number.isFinite(anchorNum) && Number.isFinite(minStepNum)) {
-          if (anchorNum < minStepNum) {
-            return {
-              mode: 'need-older-slice',
-              targetStep: anchorNum,
-              scrollTop: currentMaxScroll,
-            };
-          }
-          if (anchorNum > maxStepNum) {
-            return { mode: 'pending', scrollTop: currentMaxScroll };
-          }
-          if (nearestAfterEl) {
-            matchEl = nearestAfterEl;
-          }
-        }
-        if (!matchEl) {
-          return { mode: 'abandon-bottom', scrollTop: currentMaxScroll };
-        }
-      }
-      const vpRect = viewport.getBoundingClientRect();
-      const mRect = matchEl.getBoundingClientRect();
-      if (vpRect.height <= 0 || mRect.height <= 0) {
-        return { mode: 'pending', scrollTop: currentMaxScroll };
-      }
-      const curTop = Math.max(0, Number(viewport.scrollTop) || 0);
-      const stepTopInScroll = mRect.top - vpRect.top + curTop;
-      const effectiveOffset = exactMatched ? Number(saved?.anchorOffset) || 0 : 16;
-      const rawTarget = Math.round(stepTopInScroll - effectiveOffset);
-      const minTop = isPaginatedSlice ? Math.min(currentMaxScroll, MIN_PAGINATED_SAFE_TOP_PX) : 0;
-      return {
-        mode: 'restore',
-        scrollTop: Math.max(minTop, Math.min(currentMaxScroll, rawTarget)),
-      };
-    }
-    return { mode: 'pending', scrollTop: currentMaxScroll };
-  }
-  if (isPaginatedSlice) {
-    return { mode: 'abandon-bottom', scrollTop: currentMaxScroll };
-  }
-  return { mode: 'restore', scrollTop: Math.min(currentMaxScroll, Math.round(savedTop)) };
-}
-
 function computeUnreadUserMessageTarget(viewport, viewEl, currentMaxScroll, clientH) {
   const scope = viewEl || viewport;
   const userEls = scope?.querySelectorAll
@@ -811,110 +442,46 @@ function scheduleScrollRestoreSettlePass(restore) {
   });
 }
 
-function finalizeScrollRestore(restore) {
-  if (!restore || state.activeScrollRestore !== restore) return;
-  const { cidLower, viewport, applied } = restore;
-  cancelActiveScrollRestore({ markReady: true });
-  if (!viewport?.isConnected) return;
-  if (applied) {
-    recordConversationScrollState(cidLower, viewport);
-  } else {
-    refreshSavedConversationReplyMarkers(cidLower);
-  }
-}
-
 function applyPendingScrollRestore(fromSettleRaf = false) {
   const r = state.activeScrollRestore;
   if (!r) return;
   const vp = r.viewport;
   const { cidLower: vpOwnerCid } = findConversationScrollViewport(r.viewEl);
   if (!vp || !vp.isConnected || vpOwnerCid !== r.cidLower) {
-    cancelActiveScrollRestore({ markReady: false });
+    cancelActiveScrollRestore();
     return;
   }
   const clientH = Number(vp.clientHeight) || 0;
   const scrollH = Number(vp.scrollHeight) || 0;
   if (clientH <= 0 && scrollH <= 0) return;
-  const currentMaxScroll = Math.max(0, scrollH - clientH);
 
-  if (r.mode === 'user-prompt') {
-    const target = computeUnreadUserMessageTarget(vp, r.viewEl, currentMaxScroll, clientH);
-    if (target === null) {
-      return;
-    }
-    r.applied = true;
-    if (target.overflowsBottom) {
-      stopNativeAutoScroll(vp);
-    }
-    if (Math.abs((Number(vp.scrollTop) || 0) - target.scrollTop) >= 1) {
-      vp.scrollTop = target.scrollTop;
-    }
-    if (target.overflowsBottom) {
-      stopNativeAutoScroll(vp);
-    }
+  if (r.mode === 'follow-bottom') {
+    forceNativeScrollToBottom(vp);
     if (fromSettleRaf) {
-      finalizeScrollRestore(r);
+      cancelActiveScrollRestore();
+      state.leftAtBottomByCid?.set(r.cidLower, true);
     } else {
       scheduleScrollRestoreSettlePass(r);
     }
     return;
   }
 
-  if (didSavedConversationAdvance(r.cidLower, r.saved, vp)) {
-    forceNativeScrollToBottom(vp);
-    cancelActiveScrollRestore({ markReady: true });
-    recordConversationScrollState(r.cidLower, vp);
+  const currentMaxScroll = Math.max(0, scrollH - clientH);
+  const target = computeUnreadUserMessageTarget(vp, r.viewEl, currentMaxScroll, clientH);
+  if (target === null) {
     return;
   }
-
-  const resolved = resolveSavedScrollTarget(vp, r.saved, currentMaxScroll);
-  if (resolved.mode === 'pending') {
-    return;
+  if (target.overflowsBottom) {
+    stopNativeAutoScroll(vp);
   }
-  if (resolved.mode === 'need-older-slice') {
-    if (!r.requestedOlderSlice) {
-      const pag = getPaginationHandle(vp);
-      if (pag) {
-        r.requestedOlderSlice = true;
-        stopNativeAutoScroll(vp);
-        if (r.timer) clearTimeout(r.timer);
-        r.timer = setTimeout(() => {
-          if (state.activeScrollRestore === r) {
-            applyPendingScrollRestore(true);
-            if (state.activeScrollRestore === r) {
-              finalizeScrollRestore(r);
-            }
-          }
-        }, SCROLL_PAGINATED_SLICE_WAIT_MS);
-        try {
-          void pag.navigateTo(resolved.targetStep);
-        } catch {}
-        return;
-      }
-    } else {
-      return;
-    }
-    // Fallback if pagination handle unavailable
-    forceNativeScrollToBottom(vp);
-    cancelActiveScrollRestore({ markReady: true });
-    recordConversationScrollState(r.cidLower, vp);
-    return;
+  if (Math.abs((Number(vp.scrollTop) || 0) - target.scrollTop) >= 1) {
+    vp.scrollTop = target.scrollTop;
   }
-  if (resolved.mode === 'abandon-bottom') {
-    forceNativeScrollToBottom(vp);
-    cancelActiveScrollRestore({ markReady: true });
-    recordConversationScrollState(r.cidLower, vp);
-    return;
+  if (target.overflowsBottom) {
+    stopNativeAutoScroll(vp);
   }
-
-  r.applied = true;
-  stopNativeAutoScroll(vp);
-  if (Math.abs((Number(vp.scrollTop) || 0) - resolved.scrollTop) >= 1) {
-    vp.scrollTop = resolved.scrollTop;
-  }
-  stopNativeAutoScroll(vp);
   if (fromSettleRaf) {
-    finalizeScrollRestore(r);
+    cancelActiveScrollRestore();
   } else {
     scheduleScrollRestoreSettlePass(r);
   }
@@ -947,63 +514,46 @@ function syncConversationViewportScroll() {
     state.initialViewportBootstrapped = true;
     state.mountedViewportCid = cidLower;
     viewport.__aqCid = cidLower;
-    viewport.__aqScrollChecked = cidLower;
-    viewport.__aqReadyToRecord = true;
-    const existingBoot = state.convScrollMemory.get(cidLower);
-    if (!existingBoot) {
-      recordConversationScrollState(cidLower, viewport);
-    } else {
-      refreshSavedConversationReplyMarkers(cidLower);
-    }
+    recordViewportBottomHint(viewport, cidLower);
     return;
   }
 
-  // Same conversation still mounted (or remounted on server reconnect): never yank scrollTop or wipe memory
+  // Same conversation still mounted (or remounted on server reconnect): never yank scrollTop
   if (cidLower === state.mountedViewportCid) {
-    if (viewport.__aqScrollChecked !== cidLower) {
+    if (!viewport.__aqCid) {
       viewport.__aqCid = cidLower;
-      viewport.__aqScrollChecked = cidLower;
-      viewport.__aqReadyToRecord = true;
+      recordViewportBottomHint(viewport, cidLower);
     } else if (state.activeScrollRestore?.viewport === viewport) {
       applyPendingScrollRestore(false);
     }
     return;
   }
 
-  // Genuine cross-conversation viewport enter
+  // 跨会话切换时，常规历史位置恢复交给官方 storedScrollPosition；
+  // 未读进入定位到最后一条用户提问，命中官方 2.43.0 跟底 Bug 时纠偏回底部。
   if (state.activeScrollRestore && state.activeScrollRestore.viewport !== viewport) {
-    cancelActiveScrollRestore({ markReady: false });
+    cancelActiveScrollRestore();
   }
   state.mountedViewportCid = cidLower;
   viewport.__aqCid = cidLower;
-  viewport.__aqScrollChecked = cidLower;
 
-  const saved = state.convScrollMemory.get(cidLower) || null;
   const isUnread = Boolean(state.unreadOnEnterByCid.get(cidLower));
   state.unreadOnEnterByCid.delete(cidLower);
-
   const restoreMode = isUnread
     ? 'user-prompt'
-    : saved && saved.userScrolled && !saved.atBottom && !didSavedConversationAdvance(cidLower, saved, viewport)
-      ? 'saved'
+    : shouldFixNativeFollowBottomOnEnter(cidLower, viewport)
+      ? 'follow-bottom'
       : '';
-
   if (!restoreMode) {
-    viewport.__aqReadyToRecord = true;
-    recordConversationScrollState(cidLower, viewport);
+    recordViewportBottomHint(viewport, cidLower);
     return;
   }
 
-  // Lock recording while restore runs so initial mount bottom-scroll never overwrites saved entry
-  viewport.__aqReadyToRecord = false;
   const restore = {
     cidLower,
     viewport,
     viewEl,
     mode: restoreMode,
-    saved: saved ? { ...saved } : null,
-    applied: false,
-    requestedOlderSlice: false,
     userInteracted: false,
     settleRaf: 0,
     timer: null,
@@ -1012,7 +562,7 @@ function syncConversationViewportScroll() {
     if (state.activeScrollRestore === restore) {
       applyPendingScrollRestore(true);
       if (state.activeScrollRestore === restore) {
-        finalizeScrollRestore(restore);
+        cancelActiveScrollRestore();
       }
     }
   }, SCROLL_MOUNT_WAIT_MS);
@@ -1037,15 +587,10 @@ function syncCascadeRoute() {
   }
   if (cid !== state.cascadeId) {
     const prevCid = state.cascadeId;
-    cancelActiveScrollRestore({ markReady: false });
+    cancelActiveScrollRestore();
     state.mountedViewportCid = '';
     if (prevCid) {
       const prevLower = prevCid.toLowerCase();
-      // Freeze outgoing viewport so unmount layout cleanup cannot overwrite saved scroll memory
-      const { viewport: outVp } = findConversationScrollViewport(null);
-      if (outVp && outVp.__aqCid === prevLower) {
-        outVp.__aqReadyToRecord = false;
-      }
       const leaveNow = Date.now();
       state.localViewedAtById[prevLower] = leaveNow;
       const prevMeta = state.trajMetaById[prevLower];
@@ -1056,7 +601,6 @@ function syncCascadeRoute() {
           leaveNow
         );
       }
-      refreshSavedConversationReplyMarkers(prevLower);
     }
     state.unreadOnEnterByCid.clear();
     if (cid) {
@@ -1067,9 +611,7 @@ function syncCascadeRoute() {
         Date.now() - state.routeEnterUnread.at < 1_500
           ? state.routeEnterUnread
           : null;
-      const savedIncoming = state.convScrollMemory.get(incomingLower) || null;
-      const incomingUnread =
-        Boolean(preclick?.isUnread) || isConversationUnreadNow(incomingLower, savedIncoming);
+      const incomingUnread = Boolean(preclick?.isUnread) || isConversationUnreadNow(incomingLower);
       state.routeEnterUnread = null;
       state.unreadOnEnterByCid.set(incomingLower, incomingUnread);
     } else {
@@ -1232,33 +774,6 @@ export function startLifecycle() {
       state.lastTurnCompleted = lastCompleted;
       state.turnsPayload = nextPayload;
       state.turnsRenderSeq += 1;
-      if (cid) {
-        const cidLowerForScroll = cid.toLowerCase();
-        const activeRestore = state.activeScrollRestore;
-        if (activeRestore && activeRestore.cidLower === cidLowerForScroll) {
-          if (
-            activeRestore.mode === 'saved' &&
-            hasTurnsPayloadAdvanced(nextPayload, cidLowerForScroll, activeRestore.saved)
-          ) {
-            const vp = activeRestore.viewport;
-            cancelActiveScrollRestore({ markReady: true });
-            if (vp?.isConnected) {
-              forceNativeScrollToBottom(vp);
-              recordConversationScrollState(cidLowerForScroll, vp);
-            }
-          }
-        } else {
-          const { viewport: curVp, cidLower: curVpCid } = findConversationScrollViewport(null);
-          if (
-            curVp &&
-            curVpCid === cidLowerForScroll &&
-            curVp.__aqScrollChecked === cidLowerForScroll &&
-            curVp.__aqReadyToRecord
-          ) {
-            refreshSavedConversationReplyMarkers(cidLowerForScroll);
-          }
-        }
-      }
       let newTurnAdded = false;
       if (cid && activityChanged) {
         const cidLower = cid.toLowerCase();
@@ -1938,9 +1453,6 @@ export function startLifecycle() {
   const origPush = history.pushState;
   const origReplace = history.replaceState;
   history.pushState = function (...args) {
-    if (!state.disposed) {
-      snapshotActiveConversationScrollBeforeLeave();
-    }
     const r = origPush.apply(this, args);
     if (!state.disposed) {
       checkRoute();
@@ -1949,9 +1461,6 @@ export function startLifecycle() {
     return r;
   };
   history.replaceState = function (...args) {
-    if (!state.disposed) {
-      snapshotActiveConversationScrollBeforeLeave();
-    }
     const r = origReplace.apply(this, args);
     if (!state.disposed) {
       checkRoute();
@@ -1960,7 +1469,6 @@ export function startLifecycle() {
   };
   const onPopState = () => {
     if (!state.disposed) {
-      snapshotActiveConversationScrollBeforeLeave();
       checkRoute();
     }
   };
@@ -2026,7 +1534,10 @@ export function startLifecycle() {
     hideFileOpenTooltip();
     const t = ev.target;
     if (t?.closest?.('.bg-sidebar, #aq-conv-groups')) {
-      snapshotActiveConversationScrollBeforeLeave();
+      const { viewport: curVp, cidLower: curCid } = findConversationScrollViewport(null);
+      if (curVp && curCid) {
+        recordViewportBottomHint(curVp, curCid);
+      }
       if (ev.button === 0 && !t.closest?.('button')) {
         const grpOpenEl = t.closest?.('#aq-conv-groups [data-aq-grp-open]');
         const nativeRowEl = !grpOpenEl
@@ -2040,10 +1551,9 @@ export function startLifecycle() {
         if (/^[0-9a-f-]{36}$/i.test(clickedCidRaw)) {
           const clickedLower = clickedCidRaw.toLowerCase();
           if (clickedLower !== extractCascadeId().toLowerCase()) {
-            const savedTarget = state.convScrollMemory.get(clickedLower) || null;
             state.routeEnterUnread = {
               cidLower: clickedLower,
-              isUnread: isConversationUnreadNow(clickedLower, savedTarget),
+              isUnread: isConversationUnreadNow(clickedLower),
               at: Date.now(),
             };
           }
@@ -2059,33 +1569,19 @@ export function startLifecycle() {
       const navVp = navView?.querySelector?.('[data-testid="autoscroll-viewport"]');
       if (navVp && state.activeScrollRestore?.viewport === navVp) {
         state.activeScrollRestore.userInteracted = true;
-        cancelActiveScrollRestore({ markReady: true });
+        cancelActiveScrollRestore();
       }
     }
     const overlayHost = t?.closest?.('[data-autoscroll-overlay-host]');
     const overlayVp = overlayHost?.querySelector?.('[data-testid="autoscroll-viewport"]') || null;
-    if (overlayVp) {
+    if (overlayVp && state.activeScrollRestore?.viewport === overlayVp) {
       const hitScrollbar = Boolean(t?.closest?.('[data-testid="overlay-scrollbar"]'));
       const hitVp = t?.closest?.('[data-testid="autoscroll-viewport"]');
       const hitOverlayJumpBtn = Boolean(!hitVp && !hitScrollbar && t?.closest?.('button'));
-      if (hitOverlayJumpBtn) {
-        if (state.activeScrollRestore?.viewport === overlayVp) {
-          cancelActiveScrollRestore({ markReady: true });
-        }
-        if (overlayVp.__aqCid) {
-          const existing = state.convScrollMemory.get(overlayVp.__aqCid);
-          if (existing) {
-            existing.atBottom = true;
-            existing.userScrolled = false;
-            existing.anchorStepIndex = '';
-            existing.anchorOffset = 0;
-            schedulePersistConvScrollMemory();
-          }
-        }
-      } else if (state.activeScrollRestore?.viewport === overlayVp) {
+      if (!hitOverlayJumpBtn) {
         state.activeScrollRestore.userInteracted = true;
-        cancelActiveScrollRestore({ markReady: true });
       }
+      cancelActiveScrollRestore();
     }
     if (state.quotaTooltipPinned && !t?.closest?.('#aq-quota-tooltip, #aq-acct-quota-tooltip, #aq-quota-chip')) {
       closeQuotaTooltip();
@@ -2748,11 +2244,8 @@ export function startLifecycle() {
     if (t.firstElementChild?.firstElementChild?.style?.minHeight) {
       healStaleAutoScrollMinHeight(t);
     }
-    if (state.activeScrollRestore?.viewport === t && !state.activeScrollRestore.userInteracted) {
-      return;
-    }
-    if (t.__aqReadyToRecord && t.__aqCid) {
-      scheduleScrollIdlePersist();
+    if (t.__aqCid && state.activeScrollRestore?.viewport !== t) {
+      recordViewportBottomHint(t, t.__aqCid);
     }
   };
   const onDocWheelOrTouchCapture = (ev) => {
@@ -2770,21 +2263,22 @@ export function startLifecycle() {
       (ev.type === 'wheel' || ev.type === 'touchstart' || ev.type === 'touchmove')
     ) {
       state.activeScrollRestore.userInteracted = true;
-      cancelActiveScrollRestore({ markReady: true });
+      cancelActiveScrollRestore();
     }
   };
   const onDocKeyDown = (ev) => {
     if (!isInstanceAlive()) return;
     window.__aqLastFocusAt = Date.now();
-    if (ev.metaKey || ev.ctrlKey || ev.altKey) {
-      snapshotActiveConversationScrollBeforeLeave();
-    } else if (
+    if (
+      !ev.metaKey &&
+      !ev.ctrlKey &&
+      !ev.altKey &&
       ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(ev.key) &&
       !ev.target?.closest?.('input, textarea, [contenteditable="true"], [data-lexical-editor]')
     ) {
       if (state.activeScrollRestore) {
         state.activeScrollRestore.userInteracted = true;
-        cancelActiveScrollRestore({ markReady: true });
+        cancelActiveScrollRestore();
       }
     }
     if (
@@ -2971,9 +2465,7 @@ export function startLifecycle() {
   const cleanupInstance = function () {
     if (state.disposed) return;
     try {
-      snapshotActiveConversationScrollBeforeLeave();
-      cancelActiveScrollRestore({ markReady: true });
-      persistConvScrollMemoryNow();
+      cancelActiveScrollRestore();
     } catch {}
     state.disposed = true;
     state.domObserver?.disconnect();
@@ -3069,6 +2561,7 @@ export function startLifecycle() {
     document.querySelectorAll('.aq-conv-width-resizer').forEach((el) => el.remove());
     document.getElementById('aq-hidden-ka-style')?.remove();
     state.optimisticRunningById.clear();
+    state.leftAtBottomByCid?.clear();
     state.turnConfirmedPeakMsByKey.clear();
     state.nonDaemonBgTaskCids.clear();
     state.keepAliveClaims.clear();

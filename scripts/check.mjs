@@ -48,7 +48,7 @@ for (const file of srcFiles) {
 }
 
 // 3. Validate assembled client inject bundle syntax (dev + SEA minified placeholder check)
-const bundle = buildClientScript({ codexTheme: true, zhUi: true });
+const bundle = buildClientScript({ codexTheme: true });
 new vm.Script(bundle.script, { filename: 'client-inject.bundle.js' });
 
 const seaMinified = esbuildSync({
@@ -65,9 +65,8 @@ const seaMinified = esbuildSync({
 }).outputFiles[0].text;
 const seaSubstituted = seaMinified
   .replaceAll('__AQ_VERSION__', () => 'aq-testcheck')
-  .replaceAll('__AQ_CODEX_THEME_CSS__', () => JSON.stringify(''))
-  .replaceAll('__AQ_ZH_UI__', () => 'true');
-assert.equal(/__AQ_(?:VERSION|CODEX_THEME_CSS|ZH_UI)__/.test(seaSubstituted), false, 'unresolved placeholder in SEA client bundle');
+  .replaceAll('__AQ_CODEX_THEME_CSS__', () => JSON.stringify(''));
+assert.equal(/__AQ_(?:VERSION|CODEX_THEME_CSS)__/.test(seaSubstituted), false, 'unresolved placeholder in SEA client bundle');
 new vm.Script(seaSubstituted, { filename: 'client-inject.sea.min.js' });
 
 // 4. Scope-accurate undeclared/free-variable guard via esbuild identifier minification
@@ -94,7 +93,7 @@ const ALLOWED_GLOBALS = new Set([
   'Uint32Array', 'Uint8Array', 'Uint8ClampedArray', 'URIError', 'URL', 'URLSearchParams', 'WeakMap', 'WeakSet',
   'WebSocket', 'window', 'WritableStream', 'AbortController', 'AbortSignal', 'Blob', 'CSS', 'DOMException', 'DOMRect',
   'btoa', 'atob', 'require', 'module', 'exports', '__dirname', '__filename',
-  '__AQ_VERSION__', '__AQ_CODEX_THEME_CSS__', '__AQ_ZH_UI__',
+  '__AQ_VERSION__', '__AQ_CODEX_THEME_CSS__',
 ]);
 
 function findUndeclaredFreeIdentifiers(code) {

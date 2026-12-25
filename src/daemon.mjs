@@ -3,7 +3,6 @@ import path from 'node:path';
 import { isSea } from 'node:sea';
 
 import {
-  createBrowserPreloadBridge,
   createCdpClient,
   createDaemonIpcBridge,
   createTargetAttachTracker,
@@ -11,7 +10,6 @@ import {
   readDebugPort,
 } from './cdp-bridge.mjs';
 import { buildClientScript } from './client-bundle.mjs';
-import { buildEarlyOfficialI18nScript } from './official-i18n-gate.mjs';
 import { createDaemonBatchKeepAliveManager } from './daemon-batch-keepalive.mjs';
 import { createDaemonThinkingHandler } from './daemon-thinking.mjs';
 import { createDaemonWindowManager } from './daemon-windows.mjs';
@@ -244,10 +242,6 @@ export async function runDaemon({
   const batchStore = createBatchKeepAliveStore();
   const attached = new Map(); // targetId -> session state
   const ipc = createDaemonIpcBridge({ sessions: attached, log });
-  const browserPreload = createBrowserPreloadBridge({
-    getEarlyScript: () => (userCfg.zhUi !== false ? buildEarlyOfficialI18nScript() : ''),
-    log,
-  });
   const attachingIds = new Set(); // in-flight attachTarget guard
   const attachingPromises = new Map(); // targetId -> Promise<void>
   const targetAttachTracker = createTargetAttachTracker();
@@ -1547,8 +1541,7 @@ export async function runDaemon({
 
         await ipc.attachSessionRpc(session);
 
-        // Electron 44 下需先启用 Page 域，Page.addScriptToEvaluateOnNewDocument 才会在页面刷新时早于 main.js 执行，
-        // 确保官方 enable-i18n WebSocket 拦截先于 GetMendelFlags 请求安装。
+        // Electron 44 下需先启用 Page 域，确保页面刷新时持久化注入脚本按预期执行。
         if (client.isOpen()) {
           const pageEnableRes = await client.send('Page.enable');
           if (!pageEnableRes) {
@@ -1558,43 +1551,6 @@ export async function runDaemon({
           session.evalScriptId = docRes?.result?.identifier || null;
           if (!session.evalScriptId) {
             log(`[daemon] Page.addScriptToEvaluateOnNewDocument failed for target ${target.id}`);
-          } else {
-            // 正式页面级 CDP 已接管预注入，释放 Browser-level 临时抢跑会话
-            browserPreload.releaseTarget(target.id);
-          }
-        }
-
-        // 极端竞态兜底：仅当页面刚冷启动（<60s）且确实错过了早期抢跑拦截仍停留在英文时，单次自动重载
-        if (userCfg.zhUi !== false && session.evalScriptId && client.isOpen()) {
-          const reloadProbe = await client.send('Runtime.evaluate', {
-            expression: `(() => {
-              if (window.__aqOfficialI18nPatched === true) return false;
-              if (window.chrome?.i18n?.getUILanguage?.() !== 'en') return false;
-              if (!(performance.now() < 60000)) return false;
-              const pn = String(location.pathname || '');
-              if (pn === '/onboarding' || pn.startsWith('/onboarding/')) return false;
-              try {
-                if (sessionStorage.getItem('__aq_i18n_boot_reloaded') === '1') return false;
-                sessionStorage.setItem('__aq_i18n_boot_reloaded', '1');
-              } catch {
-                return false;
-              }
-              return true;
-            })()`,
-            returnByValue: true,
-          });
-          if (reloadProbe?.result?.result?.value === true) {
-            if (deferredBounds) {
-              session.boundsRestorePromise = applyDetachedWindowBounds(session, deferredBounds.bounds, {
-                applyPosition: deferredBounds.applyPosition,
-              }).finally(() => {
-                session.boundsRestorePromise = null;
-              });
-            }
-            log(`[daemon] cold-start target ${target.id} missed early i18n preload; reloading once`);
-            await client.send('Page.reload', { ignoreCache: false });
-            wakeDaemonLoop();
-            return;
           }
         }
 
@@ -1662,10 +1618,7 @@ export async function runDaemon({
     if (!port) {
       targetAttachTracker.reset();
     }
-    const [targets] = await Promise.all([
-      port ? fetchCdpTargets(port) : Promise.resolve([]),
-      browserPreload.sync(port, userCfg.zhUi !== false),
-    ]);
+    const targets = port ? await fetchCdpTargets(port) : [];
     const liveIds = new Set();
     const targetUrlById = new Map();
     const attachCandidates = [];
@@ -2138,7 +2091,6 @@ export async function runDaemon({
     try {
       usageStatsManager.close();
     } catch {}
-    browserPreload.close();
     for (const session of attached.values()) session.client.close();
     attached.clear();
     try {
@@ -2213,7 +2165,7 @@ export async function runDaemon({
     while (!stopping) {
       await new Promise((r) => {
         const pollMs =
-          switchInFlight || externalRestartInFlight || (userCfg.zhUi !== false && attached.size === 0)
+          switchInFlight || externalRestartInFlight
             ? 150
             : detachedWindows.hasActivePending() || windowManager.hasPendingRestore() || Boolean(postSwitchAuthGuard)
               ? 350

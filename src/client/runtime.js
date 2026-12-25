@@ -1,15 +1,7 @@
 import BASE_STYLE_CSS from './styles.css';
-import { installOfficialI18nGate } from '../official-i18n-gate.mjs';
 
 export const INJECT_VERSION = '__AQ_VERSION__';
 const CODEX_THEME_CSS = __AQ_CODEX_THEME_CSS__;
-const ZH_UI_ENABLED = __AQ_ZH_UI__;
-
-installOfficialI18nGate(ZH_UI_ENABLED);
-
-export function translateUiText(_text, _allowRules = true) {
-  return null;
-}
 
 export const TURN_TOOLTIP_DELAY_MS = 180;
 export const QUOTA_TOOLTIP_DELAY_MS = 160;
@@ -576,42 +568,8 @@ export function initRuntime(fromDcl = false, retryBoot = null) {
     convDragHoverGroupTimer: null,
     convDragHoverGroupId: '',
     lastPathname: '',
-    convScrollMemory: (() => {
-      const map = new Map();
-      try {
-        if (typeof sessionStorage !== 'undefined') {
-          try {
-            sessionStorage.removeItem('aq_conv_scroll_v1');
-            sessionStorage.removeItem('aq_conv_scroll_v2');
-            sessionStorage.removeItem('aq_conv_scroll_v3');
-            sessionStorage.removeItem('aq_conv_scroll_v4');
-          } catch {}
-        }
-        const raw =
-          typeof sessionStorage !== 'undefined'
-            ? sessionStorage.getItem('aq_conv_scroll_v5')
-            : null;
-        const parsed = raw ? JSON.parse(raw) : null;
-        if (Array.isArray(parsed)) {
-          for (let i = 0; i < parsed.length; i++) {
-            const pair = parsed[i];
-            if (
-              Array.isArray(pair) &&
-              typeof pair[0] === 'string' &&
-              pair[0] &&
-              pair[1] &&
-              typeof pair[1] === 'object'
-            ) {
-              map.set(pair[0], pair[1]);
-            }
-          }
-        }
-      } catch {}
-      return map;
-    })(),
-    convScrollPersistTimer: null,
-    convScrollIdleDirty: false,
     activeScrollRestore: null,
+    leftAtBottomByCid: new Map(),
     routeEnterUnread: null,
     unreadOnEnterByCid: new Map(),
     initialRouteSynced: false,
@@ -736,6 +694,15 @@ export function initRuntime(fromDcl = false, retryBoot = null) {
     mentionConvCacheAt: 0,
     mentionConvCachePromise: null,
   };
+
+  // 清理旧版本遗留的滚动记忆缓存，避免残留状态干扰排查
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      for (let v = 1; v <= 5; v += 1) {
+        sessionStorage.removeItem(`aq_conv_scroll_v${v}`);
+      }
+    }
+  } catch {}
 
   window.__aqDispatch = function (topic, payload) {
     if (!isInstanceAlive()) return;

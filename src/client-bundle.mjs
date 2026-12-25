@@ -6,7 +6,7 @@ import { isSea } from 'node:sea';
 
 import { readAssetText, resolveSrcDir } from './daemon-config.mjs';
 
-const TOP_LEVEL_CLIENT_ASSETS = ['formatting.mjs', 'i18n-zh.mjs', 'official-i18n-gate.mjs', 'codex-theme.css'];
+const TOP_LEVEL_CLIENT_ASSETS = ['formatting.mjs', 'codex-theme.css'];
 let cachedClientBuild = null;
 let cachedDevTemplate = null;
 
@@ -67,11 +67,10 @@ function loadClientTemplate(assetsSig) {
   return template;
 }
 
-export function buildClientScript({ codexTheme = true, zhUi = true } = {}) {
+export function buildClientScript({ codexTheme = true } = {}) {
   const normTheme = Boolean(codexTheme);
-  const normZh = Boolean(zhUi);
   const assetsSig = getClientAssetsSignature();
-  const cacheKey = `${normTheme ? 1 : 0}|${normZh ? 1 : 0}|${assetsSig}`;
+  const cacheKey = `${normTheme ? 1 : 0}|${assetsSig}`;
   if (cachedClientBuild && cachedClientBuild.cacheKey === cacheKey) {
     return { version: cachedClientBuild.version, script: cachedClientBuild.script };
   }
@@ -81,14 +80,12 @@ export function buildClientScript({ codexTheme = true, zhUi = true } = {}) {
     .createHash('sha256')
     .update(clientTemplate)
     .update(themeCss)
-    .update(normZh ? '1' : '0')
     .digest('hex')
     .slice(0, 10);
   const version = `aq-${hash}`;
   const script = clientTemplate
     .replaceAll('__AQ_VERSION__', () => version)
-    .replaceAll('__AQ_CODEX_THEME_CSS__', () => JSON.stringify(themeCss))
-    .replaceAll('__AQ_ZH_UI__', () => (normZh ? 'true' : 'false'));
+    .replaceAll('__AQ_CODEX_THEME_CSS__', () => JSON.stringify(themeCss));
   cachedClientBuild = { cacheKey, version, script };
   return { version, script };
 }
