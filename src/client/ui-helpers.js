@@ -148,7 +148,13 @@ export function cancelActiveScrollRestore() {
   if (!r) return;
   state.activeScrollRestore = null;
   if (r.timer) clearTimeout(r.timer);
+  if (r.settleTimer) clearTimeout(r.settleTimer);
   if (r.settleRaf) cancelAnimationFrame(r.settleRaf);
+  if (r.resizeObserver) {
+    try {
+      r.resizeObserver.disconnect();
+    } catch {}
+  }
 }
 
 export function cleanupSlimScroll(stateKey) {

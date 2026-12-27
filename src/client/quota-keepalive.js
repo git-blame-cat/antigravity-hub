@@ -59,6 +59,36 @@ import {
   renderOfficialQuotaMatrixHtml,
 } from './usage-stats.js';
 
+const ACCT_CLOSE_SVG =
+  '<svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3.2 3.2l5.6 5.6M8.8 3.2l-5.6 5.6"/></svg>';
+
+function isAccountConfirming(type, id = '') {
+  const cur = state.pendingAcctConfirm;
+  return Boolean(cur && cur.type === type && (cur.id || '') === (id || ''));
+}
+
+export function clearAccountConfirm() {
+  state.pendingAcctConfirm = null;
+  if (state.pendingAcctConfirmTimer) {
+    clearTimeout(state.pendingAcctConfirmTimer);
+    state.pendingAcctConfirmTimer = null;
+  }
+}
+
+// 统一管理账号面板内各类敏感操作（删除/切换/新增/一键唤醒）的 3 秒二次确认，确保同一时刻仅激活一项
+function armAccountConfirm(type, id = '', tt = null) {
+  clearAccountConfirm();
+  state.pendingAcctConfirm = { type, id };
+  state.pendingAcctConfirmTimer = setTimeout(() => {
+    state.pendingAcctConfirmTimer = null;
+    if (isAccountConfirming(type, id)) {
+      state.pendingAcctConfirm = null;
+      syncAccountConfirmButtonsInPlace(document.getElementById('aq-quota-tooltip'));
+    }
+  }, 3000);
+  syncAccountConfirmButtonsInPlace(tt || document.getElementById('aq-quota-tooltip'));
+}
+
 export function filterVisibleQuotaGroups(groups, { fallbackToAll = false } = {}) {
   if (!Array.isArray(groups) || groups.length === 0) return [];
   if (isClaudeQuotaVisible()) return groups;
@@ -473,8 +503,6 @@ export function showQuotaTooltip(chipEl) {
   const curPlanName = state.userProfile?.planName || '';
   const accountsSupported = state.accountsSupported !== false;
   const unsupportedReason = state.accountsUnsupportedReason || '当前系统暂不支持账号快照与一键切换';
-  const closeSvg =
-    '<svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3.2 3.2l5.6 5.6M8.8 3.2l-5.6 5.6"/></svg>';
   const acctList = Array.isArray(state.accounts) ? state.accounts : [];
   const canDragAcct = accountsSupported && acctList.length > 1 && !state.accountsBusy;
   const nowMs = Date.now();
@@ -500,7 +528,8 @@ export function showQuotaTooltip(chipEl) {
           if (wkFrac !== null) {
             aggWeekly.push({ email: acct.email || '', frac: wkFrac });
           }
-          const confirming = state.pendingSwitchConfirmId === acct.id;
+          const confirming = isAccountConfirming('switch', acct.id);
+          const delConfirming = isAccountConfirming('delete', acct.id);
           const switchBtn = isCur
             ? '<span class="aq-q-active-tag">当前</span>'
             : `<button type="button" class="aq-q-btn${confirming ? ' aq-q-btn-warn' : ''}" data-aq-acct-switch="${escapeHtml(acct.id)}" title="${confirming ? '再次点击确认重启并切换账号' : '切换至此账号'}" ${state.accountsBusy ? 'disabled' : ''}>${confirming ? '确认重启' : '切换'}</button>`;
@@ -542,7 +571,7 @@ export function showQuotaTooltip(chipEl) {
               <div class="aq-q-acct-right">
                 ${planLabel ? `<span class="aq-q-acct-plan">${escapeHtml(planLabel)}</span>` : ''}
                 ${switchBtn}
-                <button type="button" class="aq-q-btn-del" data-aq-acct-del="${escapeHtml(acct.id)}" title="删除快照" aria-label="删除快照" ${state.accountsBusy ? 'disabled' : ''}>${closeSvg}</button>
+                <button type="button" class="aq-q-btn-del${delConfirming ? ' is-confirm' : ''}" data-aq-acct-del="${escapeHtml(acct.id)}" title="${delConfirming ? '再次点击确认删除此账号快照' : '删除快照'}" aria-label="${delConfirming ? '确认删除快照' : '删除快照'}" ${state.accountsBusy ? 'disabled' : ''}>${delConfirming ? '确认删除' : ACCT_CLOSE_SVG}</button>
               </div>
             </div>
           `;
@@ -570,9 +599,9 @@ export function showQuotaTooltip(chipEl) {
     : acctRows
       ? `<div class="aq-q-acct-list">${acctRows}</div>`
       : '<div class="aq-q-acct-note">暂无已保存快照，登录后会自动保存</div>';
-  const addConfirming = state.pendingSwitchConfirmId === '__add__';
+  const addConfirming = isAccountConfirming('add');
   const batchActive = Boolean(state.batchKeepAlive?.active);
-  const batchConfirming = Boolean(!batchActive && state.pendingBatchConfirm);
+  const batchConfirming = Boolean(!batchActive && isAccountConfirming('batch'));
   const batchEligibleCount = Number(state.batchSummary?.eligibleCount || 0);
   const batchBtnDisabled = !accountsSupported || (!batchActive && (state.accountsBusy || batchEligibleCount <= 0));
   const batchBtnLabel = batchActive
@@ -1873,6 +1902,10 @@ function startAccountDragSession(d) {
   const rows = listEl ? [...listEl.querySelectorAll('.aq-q-acct-row[data-aq-acct-id]')] : [];
   const fromIdx = rows.findIndex((r) => r.getAttribute('data-aq-acct-id') === d.sourceId);
   if (fromIdx < 0 || rows.length <= 1) return false;
+  if (state.pendingAcctConfirm) {
+    clearAccountConfirm();
+    syncAccountConfirmButtonsInPlace(tt);
+  }
   const rects = rows.map((r) => r.getBoundingClientRect());
   const gap = rows.length > 1 ? Math.max(0, rects[1].top - rects[0].bottom) : 4.5;
   d.started = true;
@@ -1989,12 +2022,13 @@ function syncAccountConfirmButtonsInPlace(tt) {
   const batchBtn = tt.querySelector('[data-aq-batch-wake]');
   if (batchBtn && !state.batchKeepAlive?.active) {
     const eligibleCount = Number(state.batchSummary?.eligibleCount || 0);
-    batchBtn.classList.toggle('is-warn', Boolean(state.pendingBatchConfirm));
-    batchBtn.textContent = state.pendingBatchConfirm ? `确认唤醒 (${eligibleCount})` : '一键唤醒';
+    const batchConfirm = isAccountConfirming('batch');
+    batchBtn.classList.toggle('is-warn', batchConfirm);
+    batchBtn.textContent = batchConfirm ? `确认唤醒 (${eligibleCount})` : '一键唤醒';
   }
   const addBtn = tt.querySelector('[data-aq-acct-add]');
   if (addBtn) {
-    const addConfirm = state.pendingSwitchConfirmId === '__add__';
+    const addConfirm = isAccountConfirming('add');
     addBtn.classList.toggle('is-warn', addConfirm);
     addBtn.textContent = addConfirm ? '确认重启' : '+ 登录新号';
   }
@@ -2002,10 +2036,26 @@ function syncAccountConfirmButtonsInPlace(tt) {
   for (let i = 0; i < switchBtns.length; i++) {
     const btn = switchBtns[i];
     const id = btn.getAttribute('data-aq-acct-switch') || '';
-    const confirming = Boolean(id && state.pendingSwitchConfirmId === id);
+    const confirming = Boolean(id && isAccountConfirming('switch', id));
     btn.classList.toggle('aq-q-btn-warn', confirming);
     btn.textContent = confirming ? '确认重启' : '切换';
     btn.setAttribute('title', confirming ? '再次点击确认重启并切换账号' : '切换至此账号');
+  }
+  const delBtns = tt.querySelectorAll('[data-aq-acct-del]');
+  for (let i = 0; i < delBtns.length; i++) {
+    const btn = delBtns[i];
+    const id = btn.getAttribute('data-aq-acct-del') || '';
+    const confirming = Boolean(id && isAccountConfirming('delete', id));
+    btn.classList.toggle('is-confirm', confirming);
+    if (confirming) {
+      btn.textContent = '确认删除';
+      btn.setAttribute('title', '再次点击确认删除此账号快照');
+      btn.setAttribute('aria-label', '确认删除快照');
+    } else {
+      btn.innerHTML = ACCT_CLOSE_SVG;
+      btn.setAttribute('title', '删除快照');
+      btn.setAttribute('aria-label', '删除快照');
+    }
   }
 }
 
@@ -2018,34 +2068,18 @@ function bindQuotaTooltipActions(tt) {
       if (!state.accountsSupported) return;
       state.quotaTooltipPinned = true;
       if (state.batchKeepAlive?.active) {
-        state.pendingBatchConfirm = false;
-        if (state.pendingBatchConfirmTimer) {
-          clearTimeout(state.pendingBatchConfirmTimer);
-          state.pendingBatchConfirmTimer = null;
-        }
+        clearAccountConfirm();
         sendBatchKeepAliveAction({ type: 'cancel' });
         return;
       }
       const eligibleCount = Number(state.batchSummary?.eligibleCount || 0);
       if (state.accountsBusy || eligibleCount <= 0) return;
-      if (!state.pendingBatchConfirm) {
-        state.pendingBatchConfirm = true;
-        if (state.pendingBatchConfirmTimer) clearTimeout(state.pendingBatchConfirmTimer);
-        state.pendingBatchConfirmTimer = setTimeout(() => {
-          state.pendingBatchConfirmTimer = null;
-          if (state.pendingBatchConfirm) {
-            state.pendingBatchConfirm = false;
-            syncAccountConfirmButtonsInPlace(document.getElementById('aq-quota-tooltip'));
-          }
-        }, 3000);
-        syncAccountConfirmButtonsInPlace(tt);
+      if (!isAccountConfirming('batch')) {
+        armAccountConfirm('batch', '', tt);
         return;
       }
-      state.pendingBatchConfirm = false;
-      if (state.pendingBatchConfirmTimer) {
-        clearTimeout(state.pendingBatchConfirmTimer);
-        state.pendingBatchConfirmTimer = null;
-      }
+      clearAccountConfirm();
+      syncAccountConfirmButtonsInPlace(tt);
       state.accountsError = '';
       sendBatchKeepAliveAction({
         type: 'start',
@@ -2061,24 +2095,11 @@ function bindQuotaTooltipActions(tt) {
       ev.stopPropagation();
       if (!state.accountsSupported || state.accountsBusy) return;
       state.quotaTooltipPinned = true;
-      if (state.pendingSwitchConfirmId !== '__add__') {
-        state.pendingSwitchConfirmId = '__add__';
-        if (state.pendingSwitchTimer) clearTimeout(state.pendingSwitchTimer);
-        state.pendingSwitchTimer = setTimeout(() => {
-          state.pendingSwitchTimer = null;
-          if (state.pendingSwitchConfirmId === '__add__') {
-            state.pendingSwitchConfirmId = '';
-            syncAccountConfirmButtonsInPlace(document.getElementById('aq-quota-tooltip'));
-          }
-        }, 3000);
-        syncAccountConfirmButtonsInPlace(tt);
+      if (!isAccountConfirming('add')) {
+        armAccountConfirm('add', '', tt);
         return;
       }
-      state.pendingSwitchConfirmId = '';
-      if (state.pendingSwitchTimer) {
-        clearTimeout(state.pendingSwitchTimer);
-        state.pendingSwitchTimer = null;
-      }
+      clearAccountConfirm();
       state.accountsError = '';
       state.accountsBusy = true;
       state.accountsStatus = '正在保存当前账号并重启 Antigravity 进入登录页…';
@@ -2094,24 +2115,11 @@ function bindQuotaTooltipActions(tt) {
       const id = switchBtns[i].getAttribute('data-aq-acct-switch') || '';
       if (!id || state.accountsBusy) return;
       state.quotaTooltipPinned = true;
-      if (state.pendingSwitchConfirmId !== id) {
-        state.pendingSwitchConfirmId = id;
-        if (state.pendingSwitchTimer) clearTimeout(state.pendingSwitchTimer);
-        state.pendingSwitchTimer = setTimeout(() => {
-          state.pendingSwitchTimer = null;
-          if (state.pendingSwitchConfirmId === id) {
-            state.pendingSwitchConfirmId = '';
-            syncAccountConfirmButtonsInPlace(document.getElementById('aq-quota-tooltip'));
-          }
-        }, 3000);
-        syncAccountConfirmButtonsInPlace(tt);
+      if (!isAccountConfirming('switch', id)) {
+        armAccountConfirm('switch', id, tt);
         return;
       }
-      state.pendingSwitchConfirmId = '';
-      if (state.pendingSwitchTimer) {
-        clearTimeout(state.pendingSwitchTimer);
-        state.pendingSwitchTimer = null;
-      }
+      clearAccountConfirm();
       state.accountsError = '';
       state.accountsBusy = true;
       state.accountsStatus = '正在切换账号并重启 Antigravity…';
@@ -2180,6 +2188,15 @@ function bindQuotaTooltipActions(tt) {
       ev.stopPropagation();
       const id = delBtns[i].getAttribute('data-aq-acct-del') || '';
       if (!id || state.accountsBusy) return;
+      state.quotaTooltipPinned = true;
+      // 删除账号快照需二次点击确认，避免误触直接移除快照
+      if (!isAccountConfirming('delete', id)) {
+        armAccountConfirm('delete', id, tt);
+        return;
+      }
+      clearAccountConfirm();
+      syncAccountConfirmButtonsInPlace(tt);
+      state.accountsError = '';
       sendAccountAction({ type: 'delete', id });
     });
   }
@@ -2289,17 +2306,8 @@ export function closeQuotaTooltip() {
     clearTimeout(state.quotaTooltipHideTimer);
     state.quotaTooltipHideTimer = null;
   }
-  if (state.pendingSwitchTimer) {
-    clearTimeout(state.pendingSwitchTimer);
-    state.pendingSwitchTimer = null;
-  }
-  if (state.pendingBatchConfirmTimer) {
-    clearTimeout(state.pendingBatchConfirmTimer);
-    state.pendingBatchConfirmTimer = null;
-  }
+  clearAccountConfirm();
   state.quotaTooltipPinned = false;
-  state.pendingSwitchConfirmId = '';
-  state.pendingBatchConfirm = false;
   const tt = document.getElementById('aq-quota-tooltip');
   if (tt) tt.removeAttribute('data-visible');
   state.quotaTooltipAnchor = null;

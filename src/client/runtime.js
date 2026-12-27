@@ -297,10 +297,9 @@ export function initRuntime(fromDcl = false, retryBoot = null) {
     accountsBusy: false,
     accountsStatus: '',
     accountsError: '',
-    pendingSwitchConfirmId: '',
-    pendingSwitchTimer: null,
-    pendingBatchConfirm: false,
-    pendingBatchConfirmTimer: null,
+    // 账号面板二次确认状态：{ type: 'switch' | 'add' | 'delete' | 'batch', id: string } | null
+    pendingAcctConfirm: null,
+    pendingAcctConfirmTimer: null,
     keepAliveLoaded: false,
     batchKeepAlive: null,
     batchSummary: null,
@@ -575,6 +574,8 @@ export function initRuntime(fromDcl = false, retryBoot = null) {
     initialRouteSynced: false,
     initialViewportBootstrapped: false,
     mountedViewportCid: '',
+    mountedViewportEl: null,
+    scrollDispatchStore: null,
     autoUnpinnedCids: (() => {
       try {
         const raw = localStorage.getItem('aq_auto_unpinned_cids_v1');

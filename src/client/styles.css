@@ -1720,6 +1720,28 @@ html[data-aq-quota-theme="macos"] :is(body.dark, body.theme-dark),
   background: rgba(248, 113, 113, 0.16);
   color: #f87171;
 }
+.aq-q-btn-del.is-confirm,
+.aq-q-btn-del.is-confirm:hover:not(:disabled) {
+  width: auto;
+  height: 19px;
+  padding: 0 7px;
+  margin-right: 0;
+  opacity: 1;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.36);
+  color: #dc2626;
+}
+:is(body.dark, body.theme-dark, html.dark, html[data-theme="dark"], html[data-ag-theme-mode="dark"]) .aq-q-btn-del.is-confirm,
+:is(body.dark, body.theme-dark, html.dark, html[data-theme="dark"], html[data-ag-theme-mode="dark"]) .aq-q-btn-del.is-confirm:hover:not(:disabled) {
+  background: rgba(248, 113, 113, 0.16);
+  border-color: rgba(248, 113, 113, 0.38);
+  color: #f87171;
+}
 .aq-q-btn-del:disabled {
   opacity: 0.2;
   cursor: not-allowed;

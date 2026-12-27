@@ -33,6 +33,7 @@ import {
 import {
   buildCurrentQuotaSnapshot,
   cleanupAccountDrag,
+  clearAccountConfirm,
   closeQuotaTooltip,
   commitAccountDrag,
   ensureQuotaChip,
@@ -159,7 +160,10 @@ import {
   renderUsageStatsModal,
 } from './usage-stats.js';
 
-const SCROLL_MOUNT_WAIT_MS = 300;
+const SCROLL_POS_ACTION_TYPE = 'conversation/setConversationScrollPosition';
+const INVALID_SCROLL_STEP_INDEX = 999_999_999;
+const SCROLL_UNREAD_MAX_WAIT_MS = 1_500;
+const SCROLL_UNREAD_SETTLE_MS = 280;
 
 function findReactFiberOnNode(node) {
   if (!node || typeof node !== 'object') return null;
@@ -222,11 +226,14 @@ function findConversationScrollViewport(viewEl) {
     document.querySelector('[data-testid="conversation-view"]');
   if (!root) return { viewEl: null, viewport: null, cidLower: '' };
   const viewport = root.querySelector('[data-testid="autoscroll-viewport"]');
-  const attrCid = root.getAttribute('data-cascade-id')?.trim() || '';
-  let cidLower = /^[0-9a-f-]{36}$/i.test(attrCid) ? attrCid.toLowerCase() : '';
-  if (!cidLower && viewport) {
-    cidLower = getViewportFiberOwnerCid(viewport);
+  const attrRaw = root.getAttribute('data-cascade-id')?.trim() || '';
+  const attrCid = /^[0-9a-f-]{36}$/i.test(attrRaw) ? attrRaw.toLowerCase() : '';
+  // 优先以 viewport 自身 React Fiber 绑定的会话 ID 为准，避免外层 data-cascade-id 抢跑导致拿错旧视口
+  const fiberCid = viewport ? getViewportFiberOwnerCid(viewport) : '';
+  if (fiberCid && attrCid && fiberCid !== attrCid) {
+    return { viewEl: root, viewport: null, cidLower: '' };
   }
+  let cidLower = fiberCid || attrCid;
   if (!cidLower && viewport?.__aqCid) {
     cidLower = viewport.__aqCid;
   }
@@ -254,31 +261,6 @@ function getAutoScrollHandle(viewport) {
   return null;
 }
 
-function getTrajectoryTotalStepsFromViewport(viewport, cidLower) {
-  let f = findReactFiberOnNode(viewport);
-  let guard = 0;
-  while (f && guard++ < 12) {
-    const total = Number(f.memoizedProps?.trajectorySlice?.totalStepsLength);
-    if (Number.isFinite(total) && total > 0) return total;
-    f = f.return;
-  }
-  return Number(state.trajMetaById[cidLower]?.stepCount) || 0;
-}
-
-function getNativeStoredScrollPos(cidLower) {
-  if (!cidLower) return null;
-  try {
-    const spMap = findNativeReduxStore()?.getState?.()?.conversation?.scrollPositions;
-    if (!spMap || typeof spMap !== 'object') return null;
-    if (spMap[cidLower]) return spMap[cidLower];
-    const keys = Object.keys(spMap);
-    for (let i = 0; i < keys.length; i += 1) {
-      if (keys[i].toLowerCase() === cidLower) return spMap[keys[i]];
-    }
-  } catch {}
-  return null;
-}
-
 function isViewportFollowingBottom(viewport) {
   if (!viewport || !viewport.isConnected) return false;
   const maxScroll = Math.max(
@@ -293,6 +275,12 @@ function isViewportFollowingBottom(viewport) {
 function recordViewportBottomHint(viewport, cidLower) {
   if (!cidLower || !viewport || !viewport.isConnected) return;
   if (state.activeScrollRestore?.viewport === viewport) return;
+  const maxScroll = Math.max(
+    0,
+    (Number(viewport.scrollHeight) || 0) - (Number(viewport.clientHeight) || 0)
+  );
+  // 仅在内容已真实撑出滚动高度时记录，防止切换首帧未撑开时将历史阅读位置误污染为跟底
+  if (maxScroll <= 2) return;
   const map = state.leftAtBottomByCid;
   if (!map) return;
   map.set(cidLower, isViewportFollowingBottom(viewport));
@@ -303,37 +291,123 @@ function recordViewportBottomHint(viewport, cidLower) {
   }
 }
 
-function shouldFixNativeFollowBottomOnEnter(cidLower, viewport) {
-  if (!cidLower) return false;
-  // 命中官方 Bug 1：离开前处于底部（含运行中/刚发送消息时离开），却被官方记成 wasFollowingBottomAtIdle: false
-  if (state.leftAtBottomByCid?.get(cidLower) === true) {
-    return true;
+function snapshotCurrentViewportBottomHint() {
+  const { viewport, cidLower } = findConversationScrollViewport(null);
+  if (viewport && cidLower) {
+    recordViewportBottomHint(viewport, cidLower);
   }
-  // 命中官方 Bug 2：官方自己记录了 wasFollowingBottomAtIdle: true，但离开后步骤数增长导致官方 wa 回退到旧 scrollTop
-  const sp = getNativeStoredScrollPos(cidLower);
-  if (sp && sp.wasFollowingBottomAtIdle === true) {
-    const curTotalSteps = getTrajectoryTotalStepsFromViewport(viewport, cidLower);
-    if (curTotalSteps > (Number(sp.totalStepsLength) || 0)) {
-      return true;
-    }
-  }
-  return false;
 }
 
-function forceNativeScrollToBottom(viewport) {
-  if (!viewport) return;
-  const handle = getAutoScrollHandle(viewport);
+function findScrollPositionEntry(store, cidLower) {
+  if (!store || !cidLower) return null;
   try {
-    // 调用官方 AutoScroll.forceScrollToBottom()，同步 handOver 停掉 S4b 定时回滚并开启自动跟底
-    handle?.forceScrollToBottom?.();
+    const spMap = store.getState?.()?.conversation?.scrollPositions;
+    if (!spMap || typeof spMap !== 'object') return null;
+    if (Object.prototype.hasOwnProperty.call(spMap, cidLower)) {
+      return { key: cidLower, entry: spMap[cidLower] };
+    }
+    const keys = Object.keys(spMap);
+    for (let i = 0; i < keys.length; i += 1) {
+      if (keys[i].toLowerCase() === cidLower) {
+        return { key: keys[i], entry: spMap[keys[i]] };
+      }
+    }
   } catch {}
-  const maxScroll = Math.max(
-    0,
-    (Number(viewport.scrollHeight) || 0) - (Number(viewport.clientHeight) || 0)
-  );
-  if (Math.abs((Number(viewport.scrollTop) || 0) - maxScroll) > 2) {
-    viewport.scrollTop = maxScroll;
+  return null;
+}
+
+/**
+ * 将 Redux conversation.scrollPositions 中指定会话的 firstStepIndex 置为不可命中哨兵，
+ * 使官方切回时计算 storedScrollPosition === undefined，不启动 V4b 历史回拉而原生走自动跟底。
+ */
+function invalidateNativeScrollPosition(cid, store = null) {
+  const rawCid = String(cid || '').trim();
+  const cidLower = rawCid.toLowerCase();
+  if (!cidLower) return;
+  const targetStore = store || state.scrollDispatchStore || findNativeReduxStore();
+  if (!targetStore || typeof targetStore.dispatch !== 'function') return;
+  const found = findScrollPositionEntry(targetStore, cidLower);
+  if (!found || !found.entry || found.entry.firstStepIndex === INVALID_SCROLL_STEP_INDEX) return;
+  const dispatchFn = targetStore.__aqOrigDispatch || targetStore.dispatch;
+  try {
+    dispatchFn.call(targetStore, {
+      type: SCROLL_POS_ACTION_TYPE,
+      payload: {
+        cascadeId: found.key,
+        scrollTop: 0,
+        firstStepIndex: INVALID_SCROLL_STEP_INDEX,
+        wasFollowingBottomAtIdle: true,
+        totalStepsLength: Number(found.entry.totalStepsLength) || 0,
+      },
+      __aqBypass: true,
+    });
+  } catch {}
+}
+
+/**
+ * 在官方 Redux 唯一数据源 `conversation/setConversationScrollPosition` 源头收口：
+ * - 离开前处于底部（含运行中/刚发消息时离开，或官方已标 wasFollowingBottomAtIdle）时不写入有效历史坐标，
+ *   确保切回时官方原生走 initialAutoScroll 跟底，不再被官方 V4b 拉回旧底部（新中间）。
+ * - 离开前用户主动停在历史中间时完全放行，交给官方 V4b 原生恢复。
+ */
+function ensureScrollPositionDispatchPatched() {
+  const store = findNativeReduxStore();
+  if (!store || typeof store.dispatch !== 'function') return false;
+  if (store.__aqOrigDispatch) {
+    state.scrollDispatchStore = store;
+    return true;
   }
+  const origDispatch = store.dispatch;
+  store.__aqOrigDispatch = origDispatch;
+  store.dispatch = function (action) {
+    if (
+      action &&
+      action.type === SCROLL_POS_ACTION_TYPE &&
+      action.payload &&
+      !action.__aqBypass
+    ) {
+      const rawCid = String(action.payload.cascadeId || '').trim();
+      const cidLower = rawCid.toLowerCase();
+      if (cidLower) {
+        const wasAtBottom =
+          action.payload.wasFollowingBottomAtIdle === true ||
+          state.leftAtBottomByCid?.get(cidLower) === true;
+        if (wasAtBottom) {
+          const found = findScrollPositionEntry(store, cidLower);
+          if (!found) {
+            return action;
+          }
+          return origDispatch.call(this, {
+            ...action,
+            payload: {
+              ...action.payload,
+              scrollTop: 0,
+              firstStepIndex: INVALID_SCROLL_STEP_INDEX,
+              wasFollowingBottomAtIdle: true,
+            },
+          });
+        }
+      }
+    }
+    return origDispatch.call(this, action);
+  };
+  state.scrollDispatchStore = store;
+
+  // 首次挂载时清理注入前 Redux 已缓存的 wasFollowingBottomAtIdle: true 记录，防止后续步骤增长时回退到旧底部
+  try {
+    const spMap = store.getState?.()?.conversation?.scrollPositions;
+    if (spMap && typeof spMap === 'object') {
+      const keys = Object.keys(spMap);
+      for (let i = 0; i < keys.length; i += 1) {
+        const k = keys[i];
+        const entry = spMap[k];
+        if (entry?.wasFollowingBottomAtIdle === true && entry.firstStepIndex !== INVALID_SCROLL_STEP_INDEX) {
+          invalidateNativeScrollPosition(k, store);
+        }
+      }
+    }
+  } catch {}
+  return true;
 }
 
 function stopNativeAutoScroll(viewport) {
@@ -429,20 +503,24 @@ function computeUnreadUserMessageTarget(viewport, viewEl, currentMaxScroll, clie
   const desiredTop = Math.max(0, Math.round(rawDesiredTop));
   return {
     scrollTop: Math.min(currentMaxScroll, desiredTop),
-    overflowsBottom: currentMaxScroll > desiredTop + 2,
   };
 }
 
-function scheduleScrollRestoreSettlePass(restore) {
-  if (!restore || restore.settleRaf || state.activeScrollRestore !== restore) return;
-  restore.settleRaf = requestAnimationFrame(() => {
-    restore.settleRaf = 0;
+function resetUnreadSettleTimer(restore) {
+  if (!restore || state.activeScrollRestore !== restore) return;
+  if (restore.settleTimer) clearTimeout(restore.settleTimer);
+  restore.settleTimer = setTimeout(() => {
+    restore.settleTimer = null;
     if (state.activeScrollRestore !== restore) return;
     applyPendingScrollRestore(true);
-  });
+    if (state.activeScrollRestore === restore) {
+      cancelActiveScrollRestore();
+      recordViewportBottomHint(restore.viewport, restore.cidLower);
+    }
+  }, SCROLL_UNREAD_SETTLE_MS);
 }
 
-function applyPendingScrollRestore(fromSettleRaf = false) {
+function applyPendingScrollRestore(finalPass = false) {
   const r = state.activeScrollRestore;
   if (!r) return;
   const vp = r.viewport;
@@ -451,43 +529,29 @@ function applyPendingScrollRestore(fromSettleRaf = false) {
     cancelActiveScrollRestore();
     return;
   }
+  // 进入未读会话后无条件停掉官方 AutoScroll 自动跟底与残余 V4b，防止新回复撑高后将用户提问顶出视口
+  stopNativeAutoScroll(vp);
+
   const clientH = Number(vp.clientHeight) || 0;
   const scrollH = Number(vp.scrollHeight) || 0;
   if (clientH <= 0 && scrollH <= 0) return;
-
-  if (r.mode === 'follow-bottom') {
-    forceNativeScrollToBottom(vp);
-    if (fromSettleRaf) {
-      cancelActiveScrollRestore();
-      state.leftAtBottomByCid?.set(r.cidLower, true);
-    } else {
-      scheduleScrollRestoreSettlePass(r);
-    }
-    return;
-  }
 
   const currentMaxScroll = Math.max(0, scrollH - clientH);
   const target = computeUnreadUserMessageTarget(vp, r.viewEl, currentMaxScroll, clientH);
   if (target === null) {
     return;
   }
-  if (target.overflowsBottom) {
-    stopNativeAutoScroll(vp);
-  }
   if (Math.abs((Number(vp.scrollTop) || 0) - target.scrollTop) >= 1) {
     vp.scrollTop = target.scrollTop;
   }
-  if (target.overflowsBottom) {
-    stopNativeAutoScroll(vp);
-  }
-  if (fromSettleRaf) {
-    cancelActiveScrollRestore();
-  } else {
-    scheduleScrollRestoreSettlePass(r);
+  stopNativeAutoScroll(vp);
+  if (!finalPass) {
+    resetUnreadSettleTimer(r);
   }
 }
 
 function syncConversationViewportScroll() {
+  ensureScrollPositionDispatchPatched();
   const urlCidRaw = extractCascadeId();
   if (urlCidRaw !== state.cascadeId) {
     syncCascadeRoute();
@@ -499,6 +563,7 @@ function syncConversationViewportScroll() {
     if (!state.initialViewportBootstrapped && !urlCidRaw) {
       state.initialViewportBootstrapped = true;
       state.mountedViewportCid = '';
+      state.mountedViewportEl = null;
     }
     return;
   }
@@ -513,39 +578,31 @@ function syncConversationViewportScroll() {
   if (!state.initialViewportBootstrapped) {
     state.initialViewportBootstrapped = true;
     state.mountedViewportCid = cidLower;
+    state.mountedViewportEl = viewport;
     viewport.__aqCid = cidLower;
     recordViewportBottomHint(viewport, cidLower);
     return;
   }
 
-  // Same conversation still mounted (or remounted on server reconnect): never yank scrollTop
-  if (cidLower === state.mountedViewportCid) {
-    if (!viewport.__aqCid) {
-      viewport.__aqCid = cidLower;
-      recordViewportBottomHint(viewport, cidLower);
-    } else if (state.activeScrollRestore?.viewport === viewport) {
+  // 同一会话且 DOM 引用未变：仅推进进行中的未读定位，绝不干扰正常阅读
+  if (cidLower === state.mountedViewportCid && viewport === state.mountedViewportEl) {
+    if (state.activeScrollRestore?.viewport === viewport) {
       applyPendingScrollRestore(false);
     }
     return;
   }
 
-  // 跨会话切换时，常规历史位置恢复交给官方 storedScrollPosition；
-  // 未读进入定位到最后一条用户提问，命中官方 2.43.0 跟底 Bug 时纠偏回底部。
+  // 常规历史位置恢复与跟底已由 Redux 源头收口交还官方原生处理；此处仅承接“未读进入定位到最后一条用户提问”
   if (state.activeScrollRestore && state.activeScrollRestore.viewport !== viewport) {
     cancelActiveScrollRestore();
   }
   state.mountedViewportCid = cidLower;
+  state.mountedViewportEl = viewport;
   viewport.__aqCid = cidLower;
 
   const isUnread = Boolean(state.unreadOnEnterByCid.get(cidLower));
   state.unreadOnEnterByCid.delete(cidLower);
-  const restoreMode = isUnread
-    ? 'user-prompt'
-    : shouldFixNativeFollowBottomOnEnter(cidLower, viewport)
-      ? 'follow-bottom'
-      : '';
-  if (!restoreMode) {
-    recordViewportBottomHint(viewport, cidLower);
+  if (!isUnread) {
     return;
   }
 
@@ -553,25 +610,44 @@ function syncConversationViewportScroll() {
     cidLower,
     viewport,
     viewEl,
-    mode: restoreMode,
     userInteracted: false,
     settleRaf: 0,
+    settleTimer: null,
     timer: null,
+    resizeObserver: null,
   };
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(() => {
+      if (state.activeScrollRestore !== restore || restore.settleRaf) return;
+      restore.settleRaf = requestAnimationFrame(() => {
+        restore.settleRaf = 0;
+        if (state.activeScrollRestore === restore) {
+          applyPendingScrollRestore(false);
+        }
+      });
+    });
+    try {
+      ro.observe(viewport);
+      if (viewport.firstElementChild) ro.observe(viewport.firstElementChild);
+    } catch {}
+    restore.resizeObserver = ro;
+  }
   restore.timer = setTimeout(() => {
     if (state.activeScrollRestore === restore) {
       applyPendingScrollRestore(true);
       if (state.activeScrollRestore === restore) {
         cancelActiveScrollRestore();
+        recordViewportBottomHint(viewport, cidLower);
       }
     }
-  }, SCROLL_MOUNT_WAIT_MS);
+  }, SCROLL_UNREAD_MAX_WAIT_MS);
 
   state.activeScrollRestore = restore;
   applyPendingScrollRestore(false);
 }
 
 function syncCascadeRoute() {
+  ensureScrollPositionDispatchPatched();
   const cid = extractCascadeId();
   if (!state.initialRouteSynced) {
     state.initialRouteSynced = true;
@@ -587,8 +663,16 @@ function syncCascadeRoute() {
   }
   if (cid !== state.cascadeId) {
     const prevCid = state.cascadeId;
+    if (prevCid) {
+      const prevLower = prevCid.toLowerCase();
+      const { viewport: curVp, cidLower: curVpCid } = findConversationScrollViewport(null);
+      if (curVp && curVpCid === prevLower) {
+        recordViewportBottomHint(curVp, prevLower);
+      }
+    }
     cancelActiveScrollRestore();
     state.mountedViewportCid = '';
+    state.mountedViewportEl = null;
     if (prevCid) {
       const prevLower = prevCid.toLowerCase();
       const leaveNow = Date.now();
@@ -614,6 +698,10 @@ function syncCascadeRoute() {
       const incomingUnread = Boolean(preclick?.isUnread) || isConversationUnreadNow(incomingLower);
       state.routeEnterUnread = null;
       state.unreadOnEnterByCid.set(incomingLower, incomingUnread);
+      if (incomingUnread) {
+        // 在新会话 AutoScroll 挂载前先失效旧的历史滚动坐标，避免官方 V4b 启动并与未读定位争抢
+        invalidateNativeScrollPosition(cid);
+      }
     } else {
       state.routeEnterUnread = null;
     }
@@ -884,6 +972,16 @@ export function startLifecycle() {
       state.accountsBusy = Boolean(payload?.busy);
       state.accountsStatus = String(payload?.status || '');
       state.accountsError = String(payload?.error || '');
+      // 账号列表进入忙碌态或目标账号已消失时，自动清除失效的二次确认态
+      if (state.accountsBusy) {
+        clearAccountConfirm();
+      } else if (
+        state.pendingAcctConfirm &&
+        (state.pendingAcctConfirm.type === 'switch' || state.pendingAcctConfirm.type === 'delete') &&
+        !state.accounts.some((a) => a.id === state.pendingAcctConfirm.id)
+      ) {
+        clearAccountConfirm();
+      }
 
       const email = state.userProfile?.email || '';
       const planName = state.userProfile?.planName || '';
@@ -1453,6 +1551,9 @@ export function startLifecycle() {
   const origPush = history.pushState;
   const origReplace = history.replaceState;
   history.pushState = function (...args) {
+    if (!state.disposed) {
+      snapshotCurrentViewportBottomHint();
+    }
     const r = origPush.apply(this, args);
     if (!state.disposed) {
       checkRoute();
@@ -1461,6 +1562,9 @@ export function startLifecycle() {
     return r;
   };
   history.replaceState = function (...args) {
+    if (!state.disposed) {
+      snapshotCurrentViewportBottomHint();
+    }
     const r = origReplace.apply(this, args);
     if (!state.disposed) {
       checkRoute();
@@ -2453,7 +2557,7 @@ export function startLifecycle() {
       if (hasExpiredQuotaBucket(now) || now - state.quotaForceFetchedAt >= 120_000) {
         void fetchQuota({ force: true });
       }
-      if (!state.acctDrag && !state.pendingSwitchConfirmId) {
+      if (!state.acctDrag && !state.pendingAcctConfirm) {
         refreshQuotaTooltipIfVisible();
       }
       void refreshTrajectoryMetadata(false);
@@ -2500,8 +2604,7 @@ export function startLifecycle() {
     if (state.quotaTooltipHideTimer) clearTimeout(state.quotaTooltipHideTimer);
     if (state.acctQuotaTooltipShowTimer) clearTimeout(state.acctQuotaTooltipShowTimer);
     if (state.acctQuotaTooltipHideTimer) clearTimeout(state.acctQuotaTooltipHideTimer);
-    if (state.pendingSwitchTimer) clearTimeout(state.pendingSwitchTimer);
-    if (state.pendingBatchConfirmTimer) clearTimeout(state.pendingBatchConfirmTimer);
+    clearAccountConfirm();
     if (state.batchReadyRetryTimer) clearTimeout(state.batchReadyRetryTimer);
     if (state.batchToastTimer) clearTimeout(state.batchToastTimer);
     if (state.fileToastTimer) clearTimeout(state.fileToastTimer);
@@ -2527,6 +2630,12 @@ export function startLifecycle() {
         if (state.contextMenuProviderFiber) {
           bumpContextMenuProvider(state.contextMenuProviderFiber);
         }
+      }
+    } catch {}
+    try {
+      if (state.scrollDispatchStore?.__aqOrigDispatch) {
+        state.scrollDispatchStore.dispatch = state.scrollDispatchStore.__aqOrigDispatch;
+        delete state.scrollDispatchStore.__aqOrigDispatch;
       }
     } catch {}
     try {
@@ -2581,6 +2690,8 @@ export function startLifecycle() {
     state.latestSidebarDomInfo = null;
     state.contextMenuProviderFiber = null;
     state.contextMenuProto = null;
+    state.scrollDispatchStore = null;
+    state.mountedViewportEl = null;
     state.observedFooterBox = null;
     state.observedResizeFooter = null;
     state.turnTooltipAnchor = null;
