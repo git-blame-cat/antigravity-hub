@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: packages-${{ github.ref }}
@@ -56,9 +56,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # macOS 单元测试随双池竞速的 macOS 打包工作流一起执行，避免被单个 macOS runner 池排队卡住
         os:
           - ubuntu-latest
-          - macos-latest
           - windows-latest
     steps:
       - name: Checkout
@@ -76,88 +76,6 @@ jobs:
       - name: Run unit tests
         timeout-minutes: 8
         run: npm test
-
-  macos:
-    name: macOS ${{ matrix.architecture }} DMG
-    needs: [test, release-notes]
-    runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        architecture:
-          - arm64
-          - x64
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_RUNTIME_VERSION }}
-          cache: npm
-
-      - name: Install build dependencies
-        run: npm ci
-
-      - name: Download official Node.js runtime
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p build/node-runtimes
-          cd build/node-runtimes
-          base="https://nodejs.org/dist/v${NODE_RUNTIME_VERSION}"
-          curl -fL --retry 3 -O "${base}/SHASUMS256.txt"
-          archive="node-v${NODE_RUNTIME_VERSION}-darwin-${{ matrix.architecture }}.tar.gz"
-          curl -fL --retry 3 -O "${base}/${archive}"
-          grep " ${archive}$" SHASUMS256.txt | shasum -a 256 -c -
-          tar -xzf "${archive}"
-
-      - name: Build native injector
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm run build:sea -- \
-            --node-binary "build/node-runtimes/node-v${NODE_RUNTIME_VERSION}-darwin-${{ matrix.architecture }}/bin/node" \
-            --output "build/native/Antigravity Hub-${{ matrix.architecture }}"
-
-      - name: Setup macOS release signing certificate
-        shell: bash
-        env:
-          MACOS_SIGNING_CERTIFICATE: ${{ secrets.MACOS_SIGNING_CERTIFICATE || '' }}
-          MACOS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_SIGNING_CERTIFICATE_PASSWORD || '' }}
-        run: bash scripts/setup-macos-signing.sh
-
-      - name: Package architecture DMG
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm run package:macos -- \
-            --architecture "${{ matrix.architecture }}" \
-            --input-executable "build/native/Antigravity Hub-${{ matrix.architecture }}" \
-            --node-license "build/node-runtimes/node-v${NODE_RUNTIME_VERSION}-darwin-${{ matrix.architecture }}/LICENSE" \
-            --output-dir "release/macos-${{ matrix.architecture }}"
-
-      - name: Verify macOS app signature and DMG
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash scripts/verify-macos-bundle.sh \
-            "release/macos-${{ matrix.architecture }}/Antigravity Hub.app" \
-            "release/macos-${{ matrix.architecture }}"/*.dmg
-
-      - name: Cleanup macOS signing keychain
-        if: always() && env.MACOS_SIGNING_KEYCHAIN != ''
-        shell: bash
-        run: security delete-keychain "${MACOS_SIGNING_KEYCHAIN}" >/dev/null 2>&1 || true
-
-      - name: Upload macOS package
-        uses: actions/upload-artifact@v4
-        with:
-          name: antigravity-hub-macos-${{ matrix.architecture }}
-          retention-days: 30
-          if-no-files-found: error
-          path: release/macos-${{ matrix.architecture }}/*.dmg
 
   windows:
     name: Windows x64 Setup
@@ -291,12 +209,10 @@ jobs:
           if-no-files-found: error
           path: release/windows/*.exe
 
-  release:
-    name: Publish release
+  publish-windows:
+    name: Publish Windows asset & finalize release
     if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
-    needs:
-      - macos
-      - windows
+    needs: [windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -304,57 +220,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Download packages
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_RUNTIME_VERSION }}
+
+      - name: Download Windows package
         uses: actions/download-artifact@v4
         with:
-          pattern: antigravity-hub-*
+          name: antigravity-hub-windows
           path: release-assets
-          merge-multiple: true
 
-      - name: Create update manifest
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          node scripts/create-update-manifest.mjs \
-            --assets release-assets \
-            --output release-assets/update.json \
-            --repository "${GITHUB_REPOSITORY}"
-
-      - name: Create GitHub release
+      - name: Upload Windows asset and finalize release if complete
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: |
-          set -euo pipefail
-          package_version="$(node -p "require('./package.json').version")"
-          release_tag="v${package_version}"
-          release_title="Antigravity Hub ${package_version}"
-          notes_file="docs/releases/${package_version}.md"
-          if [[ "${GITHUB_REF}" == refs/tags/* && "${GITHUB_REF_NAME}" != "${release_tag}" ]]; then
-            echo "Release tag must match package.json: ${release_tag}" >&2
-            exit 1
-          fi
-
-          if gh release view "${release_tag}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release upload "${release_tag}" release-assets/* --clobber --repo "${GITHUB_REPOSITORY}"
-            gh release edit "${release_tag}" \
-              --draft=false \
-              --latest \
-              --notes-file "${notes_file}" \
-              --title "${release_title}" \
-              --repo "${GITHUB_REPOSITORY}"
-          else
-            gh release create "${release_tag}" \
-              --draft \
-              --notes-file "${notes_file}" \
-              --target "${GITHUB_SHA}" \
-              --title "${release_title}" \
-              --repo "${GITHUB_REPOSITORY}"
-            gh release upload "${release_tag}" release-assets/* --repo "${GITHUB_REPOSITORY}"
-            gh release edit "${release_tag}" \
-              --draft=false \
-              --latest \
-              --repo "${GITHUB_REPOSITORY}"
-          fi
+        run: node scripts/publish-release.mjs --platform windows --assets release-assets

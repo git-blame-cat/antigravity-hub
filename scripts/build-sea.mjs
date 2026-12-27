@@ -78,8 +78,11 @@ try {
     )
   );
 
-  // 使用传入的官方 Node 二进制执行 --build-sea，避免依赖宿主环境（如 Homebrew Node 无内置 LIEF）
-  execFileSync(nodeBinary, ['--build-sea', configPath], {
+  // 优先使用自带 LIEF 的宿主 Node 执行 --build-sea，以支持跨架构打包（如 Intel macOS 打包 arm64 SEA）；
+  // 仅在宿主 Node 不含 LIEF（如本机 Homebrew Node）时回退使用目标官方 Node 二进制
+  const seaBuilderNode =
+    options.builderNode || (process.config?.variables?.node_use_lief ? process.execPath : nodeBinary);
+  execFileSync(seaBuilderNode, ['--build-sea', configPath], {
     cwd: root,
     stdio: 'inherit',
   });
@@ -102,9 +105,10 @@ function parseOptions(args) {
     const key = args[index];
     if (key === '--output') values.output = args[++index];
     if (key === '--node-binary') values.nodeBinary = args[++index];
+    if (key === '--builder-node') values.builderNode = args[++index];
   }
   if (!values.output || !values.nodeBinary) {
-    throw new Error('用法: build-sea.mjs --node-binary <node> --output <executable>');
+    throw new Error('用法: build-sea.mjs --node-binary <node> --output <executable> [--builder-node <node>]');
   }
   return values;
 }

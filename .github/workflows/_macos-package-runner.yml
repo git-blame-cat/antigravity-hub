@@ -1,0 +1,124 @@
+name: macOS Package (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        required: true
+        type: string
+      sibling_workflow:
+        required: true
+        type: string
+      node_version:
+        required: false
+        type: string
+        default: '26.15.0'
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  package:
+    name: macOS Dual-Arch DMG (${{ inputs.runner }})
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 20
+    env:
+      NODE_RUNTIME_VERSION: ${{ inputs.node_version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node_version }}
+          cache: npm
+
+      - name: Check if macOS packages already published
+        id: check
+        if: github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: node scripts/publish-release.mjs --platform macos --check-skip
+
+      - name: Install build dependencies
+        if: steps.check.outputs.skip != 'true'
+        run: npm ci
+
+      - name: Run unit tests
+        if: steps.check.outputs.skip != 'true'
+        timeout-minutes: 8
+        run: npm test
+
+      - name: Download official Node.js runtimes (arm64 + x64)
+        if: steps.check.outputs.skip != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/node-runtimes
+          cd build/node-runtimes
+          base="https://nodejs.org/dist/v${NODE_RUNTIME_VERSION}"
+          curl -fL --retry 3 -O "${base}/SHASUMS256.txt"
+          for arch in arm64 x64; do
+            archive="node-v${NODE_RUNTIME_VERSION}-darwin-${arch}.tar.gz"
+            curl -fL --retry 3 -O "${base}/${archive}"
+            grep " ${archive}$" SHASUMS256.txt | shasum -a 256 -c -
+            tar -xzf "${archive}"
+          done
+
+      - name: Setup macOS release signing certificate
+        if: steps.check.outputs.skip != 'true'
+        shell: bash
+        env:
+          MACOS_SIGNING_CERTIFICATE: ${{ secrets.MACOS_SIGNING_CERTIFICATE || '' }}
+          MACOS_SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_SIGNING_CERTIFICATE_PASSWORD || '' }}
+        run: bash scripts/setup-macos-signing.sh
+
+      - name: Build, package and verify macOS DMGs (arm64 + x64)
+        if: steps.check.outputs.skip != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release/macos-all
+          for arch in arm64 x64; do
+            echo "=== Building macOS ${arch} DMG ==="
+            npm run build:sea -- \
+              --node-binary "build/node-runtimes/node-v${NODE_RUNTIME_VERSION}-darwin-${arch}/bin/node" \
+              --output "build/native/Antigravity Hub-${arch}"
+            npm run package:macos -- \
+              --architecture "${arch}" \
+              --input-executable "build/native/Antigravity Hub-${arch}" \
+              --node-license "build/node-runtimes/node-v${NODE_RUNTIME_VERSION}-darwin-${arch}/LICENSE" \
+              --output-dir "release/macos-${arch}"
+            bash scripts/verify-macos-bundle.sh \
+              "release/macos-${arch}/Antigravity Hub.app" \
+              "release/macos-${arch}"/*.dmg
+            cp "release/macos-${arch}"/*.dmg release/macos-all/
+          done
+
+      - name: Cleanup macOS signing keychain
+        if: always() && env.MACOS_SIGNING_KEYCHAIN != ''
+        shell: bash
+        run: security delete-keychain "${MACOS_SIGNING_KEYCHAIN}" >/dev/null 2>&1 || true
+
+      - name: Upload macOS packages
+        if: steps.check.outputs.skip != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: antigravity-hub-macos-${{ inputs.runner }}
+          retention-days: 30
+          if-no-files-found: error
+          path: release/macos-all/*.dmg
+
+      - name: Publish macOS assets, cancel sibling runner & finalize release
+        if: steps.check.outputs.skip != 'true' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          node scripts/publish-release.mjs \
+            --platform macos \
+            --assets release/macos-all \
+            --sibling-workflow "${{ inputs.sibling_workflow }}"

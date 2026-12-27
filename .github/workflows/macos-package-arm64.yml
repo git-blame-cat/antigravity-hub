@@ -1,0 +1,27 @@
+name: macOS Package (ARM64)
+
+on:
+  push:
+    branches:
+      - master
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: macos-package-arm64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    uses: ./.github/workflows/_macos-package-runner.yml
+    with:
+      runner: macos-26
+      sibling_workflow: macos-package-intel.yml
+      node_version: '26.15.0'
+    secrets: inherit
