@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-EXPECTED_IDENTITY="Mac Development: git-blame-cat Self-Signed"
-EXPECTED_FINGERPRINT="82:34:49:00:44:4D:46:BA:99:DB:9C:35:AB:1A:F2:16:A8:4A:B7:C6:D6:03:07:30:35:83:20:C4:84:27:25:D7"
+EXPECTED_IDENTITY="macOS Release"
+EXPECTED_FINGERPRINT="C2:02:DB:29:B2:81:AE:E1:72:99:4F:67:D6:71:F2:85:67:8D:42:93:42:1E:27:03:8E:0B:39:4E:FF:5F:CD:A0"
 
 if [[ -z "${MACOS_SIGNING_CERTIFICATE:-}" || -z "${MACOS_SIGNING_CERTIFICATE_PASSWORD:-}" ]]; then
   echo "macOS release signing secrets are not configured; falling back to ad-hoc signing."
