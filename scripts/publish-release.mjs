@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { appendFile, cp, mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { appendFile, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
@@ -26,7 +27,19 @@ if (!VERSION_RE.test(version)) {
 }
 const tag = `v${version}`;
 const title = `Antigravity Hub ${version}`;
-const notesFile = resolve(root, 'docs', 'releases', `${version}.md`);
+const defaultNotesFile = resolve(root, 'docs', 'releases', `${version}.md`);
+let notesFile = defaultNotesFile;
+if (!existsSync(defaultNotesFile)) {
+  const tempNotesDir = await mkdtemp(join(tmpdir(), 'ag-hub-notes-'));
+  notesFile = join(tempNotesDir, `${version}.md`);
+  let gitLog = '';
+  try {
+    gitLog = execFileSync('git', ['log', '-n', '10', '--pretty=format:- %s'], { cwd: root, encoding: 'utf8' }).trim();
+  } catch {
+    gitLog = '- 常规更新与问题修复';
+  }
+  await writeFile(notesFile, `# ${version}\n\n${gitLog || '- 常规更新与问题修复'}\n`, 'utf8');
+}
 
 const githubRef = process.env.GITHUB_REF || '';
 const githubRefName = process.env.GITHUB_REF_NAME || '';

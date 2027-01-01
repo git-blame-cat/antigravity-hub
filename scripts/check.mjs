@@ -32,14 +32,21 @@ assert.equal(lock.version, pkg.version, 'package-lock.json top-level version mis
 assert.equal(lock.packages?.['']?.version, pkg.version, 'package-lock.json packages[""].version mismatch');
 
 const notesPath = path.join(root, 'docs', 'releases', `${pkg.version}.md`);
-const notes = (await fs.readFile(notesPath, 'utf8')).replace(/\r\n/g, '\n');
-const [title, ...body] = notes.split('\n');
-assert.equal(title, `# ${pkg.version}`, `release notes header must be "# ${pkg.version}"`);
-assert.equal(
-  body.some((line) => /^[-*]\s+\S/.test(line) && /\p{Script=Han}/u.test(line)),
-  true,
-  'release notes must contain at least one Chinese bullet item'
-);
+let notes = null;
+try {
+  notes = (await fs.readFile(notesPath, 'utf8')).replace(/\r\n/g, '\n');
+} catch (error) {
+  if (error?.code !== 'ENOENT') throw error;
+}
+if (notes !== null) {
+  const [title, ...body] = notes.split('\n');
+  assert.equal(title, `# ${pkg.version}`, `release notes header must be "# ${pkg.version}"`);
+  assert.equal(
+    body.some((line) => /^[-*]\s+\S/.test(line) && /\p{Script=Han}/u.test(line)),
+    true,
+    'release notes must contain at least one Chinese bullet item'
+  );
+}
 
 // 2. Syntax-check all JS/MJS files under src/
 const srcFiles = await collectJsFiles(path.join(root, 'src'));

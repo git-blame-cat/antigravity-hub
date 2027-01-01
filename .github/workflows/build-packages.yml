@@ -36,10 +36,14 @@ jobs:
         shell: bash
         run: |
           node --input-type=module <<'NODE'
-          import { readFileSync } from 'node:fs';
+          import { existsSync, readFileSync } from 'node:fs';
           const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
           if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Invalid release version');
           const path = `docs/releases/${version}.md`;
+          if (!existsSync(path)) {
+            console.log(`No ${path} found; release will fall back to git commit log.`);
+            process.exit(0);
+          }
           const notes = readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
           const [title, ...body] = notes.split('\n');
           if (title !== `# ${version}`) throw new Error(`${path}: first line must be # ${version}`);
@@ -219,6 +223,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { readFile, stat, writeFile } from 'node:fs/promises';
@@ -16,7 +17,19 @@ const packageJson = JSON.parse(await readFile(resolve('package.json'), 'utf8'));
 const version = String(packageJson.version ?? '');
 if (!VERSION_RE.test(version)) throw new Error('Invalid package version');
 const tag = `v${version}`;
-const body = await readFile(resolve('docs', 'releases', `${version}.md`), 'utf8');
+let body = '';
+try {
+  body = await readFile(resolve('docs', 'releases', `${version}.md`), 'utf8');
+} catch (error) {
+  if (error?.code !== 'ENOENT') throw error;
+  let gitLog = '';
+  try {
+    gitLog = execFileSync('git', ['log', '-n', '10', '--pretty=format:- %s'], { encoding: 'utf8' }).trim();
+  } catch {
+    gitLog = '- 常规更新与问题修复';
+  }
+  body = `# ${version}\n\n${gitLog || '- 常规更新与问题修复'}\n`;
+}
 const expectedNames = [
   `Antigravity-Hub-${version}-macos-arm64.dmg`,
   `Antigravity-Hub-${version}-macos-x64.dmg`,
