@@ -55,7 +55,7 @@ await cp(resolve(options.nodeLicense), resolve(resources, 'NODE_LICENSE.txt'));
 await writeFile(resolve(contents, 'Info.plist'), infoPlist(packageJson.version));
 
 execFileSync('/bin/chmod', ['755', executable, worker]);
-const DEFAULT_SIGNING_IDENTITY = 'Mac Development: Antigravity Quota Injector Self-Signed';
+const DEFAULT_SIGNING_IDENTITY = 'Mac Development: git-blame-cat Self-Signed';
 
 function resolveSigningIdentity() {
   const fromEnv = String(process.env.MACOS_SIGNING_IDENTITY || '').trim();
