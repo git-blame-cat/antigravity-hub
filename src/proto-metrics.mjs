@@ -352,6 +352,7 @@ function aggregateTurnSlice({
     segments: [],
     model: '',
     modelLabel: '',
+    responseModels: [],
     uncachedInputTokens: 0,
     cachedInputTokens: 0,
     inputTokens: 0,
@@ -426,6 +427,10 @@ function aggregateTurnSlice({
     turn.calls += 1;
     if (parsed.model) {
       turn.model = parsed.model;
+      // 按出现顺序保留本轮服务端返回的原始 response_model（chat[19]），用于识别分流与同轮切换
+      if (!turn.responseModels.includes(parsed.model)) {
+        turn.responseModels.push(parsed.model);
+      }
     } else if (!turn.model && parsed.modelLabel) {
       turn.model = parsed.modelLabel;
     }
@@ -502,6 +507,7 @@ function aggregateTurnSlice({
     turn.callDetails.push({
       callIndex: turn.calls,
       model: parsed.model || parsed.modelLabel || '',
+      responseModel: parsed.model || '',
       modelLabel: parsed.modelLabel || '',
       ttftMs: Math.round(parsed.ttft * 1000),
       streamMs: Math.round(parsed.stream * 1000),

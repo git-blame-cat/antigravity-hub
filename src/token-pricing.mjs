@@ -146,6 +146,72 @@ export function resolveContextTier(model, inputTokens, modelLabel = '') {
   return positiveNumber(inputTokens) > LONG_CONTEXT_THRESHOLD ? 'long' : 'short';
 }
 
+/**
+ * Inspect raw server-returned response_model values against the selected model label
+ * to detect experiment variants (e.g. -control / -trial / -tiered-high), mid-turn switches,
+ * or cross-model rerouting.
+ */
+export function inspectResponseModels(turn) {
+  const models = [];
+  const pushUnique = (val) => {
+    const s = String(val || '').trim();
+    if (s && !models.includes(s)) models.push(s);
+  };
+  if (Array.isArray(turn?.responseModels)) {
+    for (const m of turn.responseModels) pushUnique(m);
+  }
+  if (models.length === 0 && Array.isArray(turn?.callDetails)) {
+    for (const c of turn.callDetails) pushUnique(c?.responseModel);
+  }
+
+  const selectedLabelByModel = new Map();
+  if (Array.isArray(turn?.callDetails)) {
+    for (const c of turn.callDetails) {
+      const rm = String(c?.responseModel || '').trim();
+      const lbl = String(c?.modelLabel || '').trim();
+      if (rm && lbl && !selectedLabelByModel.has(rm)) {
+        selectedLabelByModel.set(rm, lbl);
+      }
+    }
+  }
+  const fallbackLabel = String(turn?.modelLabel || '').trim();
+  const variantModels = [];
+  const reroutedModels = [];
+
+  for (const rm of models) {
+    const selectedCanonical = normalizePricingModel('', selectedLabelByModel.get(rm) || fallbackLabel);
+    const rmCanonical = normalizePricingModel(rm, '');
+    if (selectedCanonical && rmCanonical && rmCanonical !== selectedCanonical) {
+      reroutedModels.push(rm);
+      continue;
+    }
+    if (!rmCanonical) {
+      // 未识别的原始响应标识（如新实验分支或未知后端模型），标记为变体以便用户察觉
+      variantModels.push(rm);
+      continue;
+    }
+    // 去掉常规思考档位后缀并统一小数点分隔后，与标准模型名比对，识别 -control / -trial / -tiered 等实验后缀
+    const canonicalDashed = rmCanonical.replaceAll('.', '-');
+    const rmCore = rm
+      .toLowerCase()
+      .replace(/-(?:low|medium|high|xhigh|max|thinking)$/, '')
+      .replaceAll('.', '-');
+    const altWithoutGen4 = canonicalDashed.replace(/^gemini-4-/, 'gemini-');
+    if (rmCore !== canonicalDashed && rmCore !== altWithoutGen4) {
+      variantModels.push(rm);
+    }
+  }
+
+  return {
+    models,
+    switched: models.length > 1,
+    variant: variantModels.length > 0,
+    rerouted: reroutedModels.length > 0,
+    variantModels,
+    reroutedModels,
+  };
+}
+
 export class TokenPricingManager {
   #turnCostCache = new WeakMap();
 
@@ -360,6 +426,7 @@ export class TokenPricingManager {
       const { segments: _segments, ...publicTurn } = turn;
       return {
         ...publicTurn,
+        responseModelInfo: inspectResponseModels(turn),
         cost: {
           ...viewCost,
           cumulativeAvailable: pendingTurns === 0 && (runningCny > 0 || hasUsage),

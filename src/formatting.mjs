@@ -166,6 +166,39 @@ export function resolveTurnElapsedMs(
   return Number.isFinite(totalDurMs) && totalDurMs > 0 ? totalDurMs : 0;
 }
 
+/**
+ * Summarize raw server response_model(s) and anomaly flags for inline turn line and tooltip.
+ */
+export function formatTurnResponseModel(turn) {
+  const info = turn?.responseModelInfo;
+  const rawList = Array.isArray(info?.models)
+    ? info.models
+    : Array.isArray(turn?.responseModels)
+      ? turn.responseModels
+      : [];
+  const models = rawList.map((s) => String(s || '').trim()).filter(Boolean);
+  const text = models.join(' → ');
+  const rerouted = Boolean(info?.rerouted);
+  const variant = Boolean(info?.variant);
+  const switched = Boolean(info?.switched || models.length > 1);
+  let badge = '';
+  if (rerouted) badge = '跨模型路由';
+  else if (variant && switched) badge = '变体切流';
+  else if (variant) badge = '变体分流';
+  else if (switched) badge = '同轮切换';
+  return {
+    models,
+    text,
+    badge,
+    alert: Boolean(badge),
+    rerouted,
+    variant,
+    switched,
+    variantSet: new Set(Array.isArray(info?.variantModels) ? info.variantModels : []),
+    reroutedSet: new Set(Array.isArray(info?.reroutedModels) ? info.reroutedModels : []),
+  };
+}
+
 export function formatTurnSummary(turn, options = {}) {
   const liveRunning = Boolean(options?.liveRunning);
   const effectiveCompleted = liveRunning ? false : Boolean(turn?.completed);
@@ -184,6 +217,8 @@ export function formatTurnSummary(turn, options = {}) {
   const speed = formatRate(turn.outputSpeed);
   const cost = turn.cost;
   const priceText = cost?.available ? `价格 ${formatCny(cost.totalCny)}` : '价格暂不可算';
+  const rm = formatTurnResponseModel(turn);
+  const responseText = rm.text ? `响应 ${rm.text}${rm.badge ? `（${rm.badge}）` : ''}` : '';
 
   return [
     ...(elapsed ? [`本轮耗时 ${elapsed}`] : []),
@@ -192,6 +227,7 @@ export function formatTurnSummary(turn, options = {}) {
     ...(firstToken ? [`首字 ${firstToken}`] : []),
     ...(speed ? [`速率 ${speed}`] : []),
     priceText,
+    ...(responseText ? [responseText] : []),
   ].join(' · ');
 }
 

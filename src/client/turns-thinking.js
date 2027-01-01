@@ -9,6 +9,7 @@ import {
   formatPricingSourceNote,
   formatRate,
   formatTokenCount,
+  formatTurnResponseModel,
   formatTurnSummary,
   formatUnitPrice,
 } from '../formatting.mjs';
@@ -53,11 +54,24 @@ function showTurnTooltip(lineEl) {
   const cacheHit = formatCacheHitRate(turn.cachedInputTokens, turn.inputTokens);
   const firstTok = formatDurationMs(turn.firstTokenLatencyMs) || '—';
   const speed = formatRate(turn.outputSpeed) || '—';
+  const rm = formatTurnResponseModel(turn);
+  // 浮层标题优先展示服务端原始 response_model（避免归一化掩盖 -control / -trial / 切流等真实路由信息）
   const modelLabel =
+    rm.text ||
     (cost.normalizedModel && cost.normalizedModel !== 'multiple' ? cost.normalizedModel : '') ||
     turn.modelLabel ||
     turn.model ||
     'Token 费用明细';
+  const modelSubParts = [];
+  if (turn.modelLabel) modelSubParts.push(`所选 ${turn.modelLabel}`);
+  if (rm.text) modelSubParts.push(`返回 ${rm.text}`);
+  const modelBadgeHtml = rm.badge
+    ? `<span class="aq-tt-model-badge${rm.rerouted ? ' is-rerouted' : ''}">${escapeHtml(rm.badge)}</span>`
+    : '';
+  const modelSubBarHtml =
+    modelSubParts.length > 0 || modelBadgeHtml
+      ? `<div class="aq-tt-model-bar"><span class="aq-tt-model-meta">${escapeHtml(modelSubParts.join(' · '))}</span>${modelBadgeHtml}</div>`
+      : '';
   const isLiveRunning = lineEl?.getAttribute('data-aq-turn-live') === '1';
   const totalLabel = turn.completed && !isLiveRunning ? cost.label || '本轮费用' : '实时估算';
   const headerRightText = cost.available ? `${totalLabel} ${formatCny(cost.totalCny)}` : '费用暂不可算';
@@ -123,7 +137,7 @@ function showTurnTooltip(lineEl) {
       .join('');
 
   const callDetails = Array.isArray(turn.callDetails) ? turn.callDetails : [];
-  const callModels = new Set(callDetails.map((c) => c.model).filter(Boolean));
+  const callModels = new Set(callDetails.map((c) => c.responseModel || c.model).filter(Boolean));
   const orderedCalls = callDetails.slice().reverse();
   const renderCallRowsHtml = (limit) => {
     const visibleCalls = orderedCalls.slice(0, limit);
@@ -133,6 +147,15 @@ function showTurnTooltip(lineEl) {
         const cTtft = formatDurationMs(c.ttftMs);
         const cStream = formatDurationMs(c.streamMs);
         const cSpeed = formatRate(c.speed);
+        const rawCallModel = c.responseModel || c.model || '';
+        const isCallRerouted = Boolean(c.responseModel && rm.reroutedSet.has(c.responseModel));
+        const isCallAlert = Boolean(
+          isCallRerouted || (c.responseModel && rm.variantSet.has(c.responseModel))
+        );
+        const showInlineChip = Boolean(rawCallModel && (callModels.size > 1 || isCallAlert));
+        const chipHtml = showInlineChip
+          ? `<span class="aq-tt-req-model${isCallRerouted ? ' is-rerouted' : isCallAlert ? ' is-alert' : ''}" title="${escapeHtml(`服务端响应模型：${rawCallModel}`)}">${escapeHtml(rawCallModel)}</span>`
+          : '';
         const metricParts = [];
         if (cTtft) metricParts.push(`首字 ${cTtft}`);
         if (cSpeed) {
@@ -141,11 +164,11 @@ function showTurnTooltip(lineEl) {
           metricParts.push(cStream ? `流式 ${cStream} · ${c.outTok} tok` : `短调用 · ${c.outTok} tok`);
         }
         const primaryMetrics = metricParts.join(' · ') || '—';
-        const headerHtml = `<div class="aq-tt-req-hdr"><span class="aq-tt-req-name" title="${escapeHtml(title)}">${escapeHtml(title)}</span><span class="aq-tt-req-metrics">${escapeHtml(primaryMetrics)}</span></div>`;
+        const headerHtml = `<div class="aq-tt-req-hdr"><span class="aq-tt-req-name" title="${escapeHtml(title)}">${escapeHtml(title)}${chipHtml}</span><span class="aq-tt-req-metrics">${escapeHtml(primaryMetrics)}</span></div>`;
 
         const toolList = Array.isArray(c.toolCalls) ? c.toolCalls : [];
         const stageParts = [`第 #${c.callIndex} 次`];
-        if (callModels.size > 1 && c.model) stageParts.push(c.model);
+        if (rawCallModel) stageParts.push(`响应 ${rawCallModel}`);
         if (cTtft) stageParts.push(`首字 ${cTtft}`);
         if (cStream) stageParts.push(`流式 ${cStream}`);
         if (c.outTok > 0) stageParts.push(`输出 ${formatTokenCount(c.outTok)}`);
@@ -227,6 +250,7 @@ function showTurnTooltip(lineEl) {
       <span>${escapeHtml(modelLabel)}</span>
       <span class="aq-tt-val">${escapeHtml(headerRightText)}</span>
     </div>
+    ${modelSubBarHtml}
     <div class="aq-tt-section">
       <div class="aq-tt-row aq-tt-row-strong"><span class="aq-tt-lbl">输入总量 ${formatTokenCount(turn.inputTokens)}</span><span class="aq-tt-val">${escapeHtml(inputSummaryCostCny == null ? '暂不可算' : formatCny(inputSummaryCostCny))}</span></div>
       ${renderTierRowHtml('未缓存输入', (t) => t.uncachedInputTokens, 'ordinaryInput')}
@@ -557,6 +581,12 @@ function tickLiveTurnUsageLine() {
   if (line.getAttribute('data-aq-turn-live') !== '1') {
     line.setAttribute('data-aq-turn-live', '1');
   }
+  const hasModelAlert = formatTurnResponseModel(lastTurnData).alert;
+  if (hasModelAlert) {
+    if (line.getAttribute('data-aq-model-alert') !== '1') line.setAttribute('data-aq-model-alert', '1');
+  } else if (line.hasAttribute('data-aq-model-alert')) {
+    line.removeAttribute('data-aq-model-alert');
+  }
   const summary = formatTurnSummary(lastTurnData, {
     liveRunning: true,
     nowMs: now,
@@ -635,6 +665,12 @@ function mountTurnLine(
 
   line.__aqTurnData = turnData;
   line.__aqRenderedTurnRef = turnData;
+  const hasModelAlert = formatTurnResponseModel(turnData).alert;
+  if (hasModelAlert) {
+    if (line.getAttribute('data-aq-model-alert') !== '1') line.setAttribute('data-aq-model-alert', '1');
+  } else if (line.hasAttribute('data-aq-model-alert')) {
+    line.removeAttribute('data-aq-model-alert');
+  }
   const summary = formatTurnSummary(turnData, {
     liveRunning,
     nowMs,
