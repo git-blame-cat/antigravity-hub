@@ -122,6 +122,11 @@ function matchSingleModelToken(raw) {
   return '';
 }
 
+function isGenericModelSlug(slug) {
+  const s = String(slug || '').trim().toLowerCase();
+  return GENERIC_SLUGS.has(s) || s.includes('orchestrator');
+}
+
 /**
  * Normalize raw protobuf model slug (`chat[19]`) and display label (`chat[21]`) to a canonical pricing key.
  */
@@ -129,8 +134,7 @@ export function normalizePricingModel(model = '', modelLabel = '') {
   const slug = String(model || '').trim();
   const label = String(modelLabel || '').trim();
 
-  const slugLower = slug.toLowerCase();
-  if ((GENERIC_SLUGS.has(slugLower) || slugLower.includes('orchestrator')) && label) {
+  if (isGenericModelSlug(slug) && label) {
     const fromLabel = matchSingleModelToken(label);
     if (fromLabel) return fromLabel;
   }
@@ -179,6 +183,10 @@ export function inspectResponseModels(turn) {
   const reroutedModels = [];
 
   for (const rm of models) {
+    // 后端返回的通用占位/编排器 slug 不携带具体目标模型，不应误报为“跨模型路由”
+    if (isGenericModelSlug(rm)) {
+      continue;
+    }
     const selectedCanonical = normalizePricingModel('', selectedLabelByModel.get(rm) || fallbackLabel);
     const rmCanonical = normalizePricingModel(rm, '');
     if (selectedCanonical && rmCanonical && rmCanonical !== selectedCanonical) {

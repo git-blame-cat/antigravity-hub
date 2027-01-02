@@ -56,23 +56,31 @@ await writeFile(resolve(contents, 'Info.plist'), infoPlist(packageJson.version))
 
 execFileSync('/bin/chmod', ['755', executable, worker]);
 const DEFAULT_SIGNING_IDENTITY = 'macOS Release';
+const signingKeychain = String(process.env.MACOS_SIGNING_KEYCHAIN || '').trim();
 
 function resolveSigningIdentity() {
   const fromEnv = String(process.env.MACOS_SIGNING_IDENTITY || '').trim();
   if (fromEnv) return fromEnv;
   try {
-    const out = execFileSync('/usr/bin/security', ['find-identity', '-p', 'codesigning'], {
+    const args = ['find-identity', '-v', '-p', 'codesigning'];
+    if (signingKeychain) {
+      args.push(signingKeychain);
+    }
+    const out = execFileSync('/usr/bin/security', args, {
       encoding: 'utf8',
     });
-    if (out.includes(`"${DEFAULT_SIGNING_IDENTITY}"`)) {
-      return DEFAULT_SIGNING_IDENTITY;
+    // 精确匹配有效证书并取 SHA-1 指纹，避免同机存在同名/过期证书时 codesign 报 ambiguous
+    for (const line of out.split(/\r?\n/)) {
+      const match = line.match(/^\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"([^"]+)"/);
+      if (match && match[2] === DEFAULT_SIGNING_IDENTITY) {
+        return match[1];
+      }
     }
   } catch {}
   return '-';
 }
 
 const signingIdentity = resolveSigningIdentity();
-const signingKeychain = String(process.env.MACOS_SIGNING_KEYCHAIN || '').trim();
 const signTarget = (targetPath, extraArgs = []) => {
   const args = ['--force'];
   if (signingKeychain) {
