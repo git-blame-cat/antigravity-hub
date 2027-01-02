@@ -1,8 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { readFile, stat, writeFile } from 'node:fs/promises';
+import { stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { resolveReleaseNotes } from './release-notes.mjs';
 import { resolveVersion } from './resolve-version.mjs';
 
 const VERSION_RE = /^v?(\d+\.\d+\.\d+)$/;
@@ -17,19 +17,7 @@ const token = required(process.env.GITHUB_TOKEN, 'GITHUB_TOKEN');
 const version = resolveVersion();
 if (!VERSION_RE.test(version)) throw new Error('Invalid package version');
 const tag = `v${version}`;
-let body = '';
-try {
-  body = await readFile(resolve('docs', 'releases', `${version}.md`), 'utf8');
-} catch (error) {
-  if (error?.code !== 'ENOENT') throw error;
-  let gitLog = '';
-  try {
-    gitLog = execFileSync('git', ['log', '-n', '10', '--pretty=format:- %s'], { encoding: 'utf8' }).trim();
-  } catch {
-    gitLog = '- 常规更新与问题修复';
-  }
-  body = `# ${version}\n\n${gitLog || '- 常规更新与问题修复'}\n`;
-}
+const body = resolveReleaseNotes(version);
 const expectedNames = [
   `Antigravity-Hub-${version}-macos-arm64.dmg`,
   `Antigravity-Hub-${version}-macos-x64.dmg`,
