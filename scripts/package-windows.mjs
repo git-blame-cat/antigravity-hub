@@ -1,24 +1,25 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import process from 'node:process';
 
+import { resolveVersion } from './resolve-version.mjs';
 import { windowsInstallerArguments } from './windows-installer-command.mjs';
 
 const options = parseOptions(process.argv.slice(2));
 const root = resolve(import.meta.dirname, '..');
-const packageJson = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'));
+const version = resolveVersion();
 const outputDir = resolve(options.outputDir);
 const output = resolve(
   outputDir,
-  `Antigravity-Hub-${packageJson.version}-windows-x64-Setup.exe`
+  `Antigravity-Hub-${version}-windows-x64-Setup.exe`
 );
 await mkdir(outputDir, { recursive: true });
 
 execFileSync(
   options.makensis,
   windowsInstallerArguments({
-    version: packageJson.version,
+    version,
     inputExecutable: resolve(options.inputExecutable),
     appIcon: resolve(root, 'assets', 'AppIcon.ico'),
     nodeLicense: resolve(options.nodeLicense),

@@ -1,13 +1,14 @@
 import { execFileSync } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { createMacDmg } from './package-macos-dmg.mjs';
+import { resolveVersion } from './resolve-version.mjs';
 
 const options = parseOptions(process.argv.slice(2));
 const root = resolve(import.meta.dirname, '..');
-const packageJson = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'));
+const version = resolveVersion();
 const releaseDir = resolve(options.outputDir);
 const appPath = resolve(releaseDir, 'Antigravity Hub.app');
 const contents = resolve(appPath, 'Contents');
@@ -19,7 +20,7 @@ const swiftArchitecture = options.architecture === 'x64' ? 'x86_64' : 'arm64';
 const inputExecutable = resolve(options.inputExecutable);
 const dmgPath = resolve(
   releaseDir,
-  `Antigravity-Hub-${packageJson.version}-macos-${options.architecture}.dmg`
+  `Antigravity-Hub-${version}-macos-${options.architecture}.dmg`
 );
 
 assertArchitecture(inputExecutable, swiftArchitecture);
@@ -52,7 +53,7 @@ try {
 
 await cp(resolve(root, 'assets', 'AppIcon.icns'), resolve(resources, 'AppIcon.icns'));
 await cp(resolve(options.nodeLicense), resolve(resources, 'NODE_LICENSE.txt'));
-await writeFile(resolve(contents, 'Info.plist'), infoPlist(packageJson.version));
+await writeFile(resolve(contents, 'Info.plist'), infoPlist(version));
 
 execFileSync('/bin/chmod', ['755', executable, worker]);
 const DEFAULT_SIGNING_IDENTITY = 'macOS Release';

@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { chmod, copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 
 import { build } from 'esbuild';
+import { resolveVersion } from './resolve-version.mjs';
 import { patchWindowsGuiSubsystem, stripWindowsAuthenticode } from './windows-sea-support.mjs';
 
 const options = parseOptions(process.argv.slice(2));
@@ -57,6 +58,12 @@ try {
     await stripWindowsAuthenticode(targetExecutable);
   }
 
+  // 将单源 Git 版本号写入临时 package.json 作为 SEA 资产，避免修改受版本控制的 package.json
+  const seaPackageJson = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'));
+  seaPackageJson.version = resolveVersion();
+  const seaPackageJsonPath = resolve(workDir, 'package.json');
+  await writeFile(seaPackageJsonPath, `${JSON.stringify(seaPackageJson, null, 2)}\n`);
+
   await writeFile(
     configPath,
     JSON.stringify(
@@ -70,7 +77,7 @@ try {
         assets: {
           'codex-theme.css': resolve(root, 'src', 'codex-theme.css'),
           'client-inject.js': clientBundle,
-          'package.json': resolve(root, 'package.json'),
+          'package.json': seaPackageJsonPath,
         },
       },
       null,

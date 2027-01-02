@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { appendFile, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
+import { resolveVersion } from './resolve-version.mjs';
 
 const VERSION_RE = /^\d+\.\d+\.\d+$/;
 const root = resolve(import.meta.dirname, '..');
@@ -20,10 +21,9 @@ if (!repo || !token) {
   throw new Error('缺少 GITHUB_REPOSITORY 或 GH_TOKEN 环境变量');
 }
 
-const packageJson = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'));
-const version = String(packageJson.version || '').trim();
+const version = resolveVersion();
 if (!VERSION_RE.test(version)) {
-  throw new Error(`package.json 版本号无效: ${version}`);
+  throw new Error(`解析版本号无效: ${version}`);
 }
 const tag = `v${version}`;
 const title = `Antigravity Hub ${version}`;
@@ -44,7 +44,7 @@ if (!existsSync(defaultNotesFile)) {
 const githubRef = process.env.GITHUB_REF || '';
 const githubRefName = process.env.GITHUB_REF_NAME || '';
 if (githubRef.startsWith('refs/tags/') && githubRefName !== tag) {
-  throw new Error(`Release tag 必须与 package.json 一致: ${tag} != ${githubRefName}`);
+  throw new Error(`Release tag 必须与当前版本号一致: ${tag} != ${githubRefName}`);
 }
 
 const MACOS_ASSETS = [

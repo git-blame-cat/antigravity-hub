@@ -4,6 +4,7 @@ import { access, chmod, cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } fr
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import process from 'node:process';
+import { resolveVersion } from './resolve-version.mjs';
 
 if (process.platform !== 'darwin') {
   throw new Error('package:macos:local 仅支持在 macOS 上运行');
@@ -11,7 +12,7 @@ if (process.platform !== 'darwin') {
 
 const root = resolve(import.meta.dirname, '..');
 const options = parseOptions(process.argv.slice(2));
-const packageJson = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'));
+const version = resolveVersion();
 const nodeVersion = await readWorkflowNodeVersion();
 const outputDir = resolve(options.outputDir || resolve(root, 'release', `macos-${options.architecture}`));
 
@@ -47,7 +48,7 @@ try {
     { cwd: root, stdio: 'inherit' }
   );
 
-  const dmgName = `Antigravity-Hub-${packageJson.version}-macos-${options.architecture}.dmg`;
+  const dmgName = `Antigravity-Hub-${version}-macos-${options.architecture}.dmg`;
   const stagedDmg = join(stageOutDir, dmgName);
   const finalDmg = join(outputDir, dmgName);
 

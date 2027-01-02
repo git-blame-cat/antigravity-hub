@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { resolveVersion } from './resolve-version.mjs';
 
 const VERSION_RE = /^v?(\d+\.\d+\.\d+)$/;
 const options = parseArguments(process.argv.slice(2));
@@ -13,8 +14,7 @@ if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) {
 const assetsDirectory = resolve(required(options.assets, '--assets'));
 const output = resolve(required(options.output, '--output'));
 const token = required(process.env.GITHUB_TOKEN, 'GITHUB_TOKEN');
-const packageJson = JSON.parse(await readFile(resolve('package.json'), 'utf8'));
-const version = String(packageJson.version ?? '');
+const version = resolveVersion();
 if (!VERSION_RE.test(version)) throw new Error('Invalid package version');
 const tag = `v${version}`;
 let body = '';

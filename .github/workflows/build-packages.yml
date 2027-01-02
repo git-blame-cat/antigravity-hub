@@ -26,6 +26,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -37,7 +39,8 @@ jobs:
         run: |
           node --input-type=module <<'NODE'
           import { existsSync, readFileSync } from 'node:fs';
-          const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
+          import { resolveVersion } from './scripts/resolve-version.mjs';
+          const version = resolveVersion();
           if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Invalid release version');
           const path = `docs/releases/${version}.md`;
           if (!existsSync(path)) {
@@ -67,6 +70,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -88,6 +93,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -168,7 +175,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $packageVersion = (& node -p "require('./package.json').version").Trim()
+          $packageVersion = (& node scripts/resolve-version.mjs).Trim()
           $setup = (Resolve-Path "release/windows/Antigravity-Hub-$packageVersion-windows-x64-Setup.exe").Path
           $installRoot = Join-Path $env:LOCALAPPDATA "Programs\Antigravity Hub"
           $install = Start-Process -FilePath $setup -ArgumentList "/S" -Wait -PassThru
